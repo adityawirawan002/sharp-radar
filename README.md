@@ -2,7 +2,7 @@
 
 **Prediction-market sharp-move, whale-cluster, and real-time Discord/Telegram push alerts SaaS (v2.0.0).**
 
-Live target: **https://sharp.monis.dpdns.org**
+Live production instance: **https://sharp.monis.dpdns.org** (MCP: `https://sharp.monis.dpdns.org/mcp`)
 
 Sharp scans 100% public, read-only Polymarket data and ranks recent order flow into a
 deterministic 0–100 `sharpScore`, with real-time **Discord Webhook** and **Telegram** push
@@ -320,7 +320,7 @@ Current build: **~148 KiB**, zero runtime dependencies,
 - `/openapi.json`, `/llms.txt`, `/robots.txt`, `/sitemap.xml`, `/server.json`, `/`.
 - Live read-only Polymarket smoke: real trades + markets → real signals.
 
-## Deploy (Commander)
+## Self-Hosting & Deployment
 
 Prerequisites: a Cloudflare account with the `monis.dpdns.org` zone active, and Wrangler
 authenticated locally.
@@ -424,5 +424,4 @@ the CPU limit, but JSON parsing, clustering, and scoring do.
 
 ## Boundaries honored
 
-This build did **not** read `.secrets/`, deploy to Cloudflare, push to GitHub, or spend
-funds. Deploy and funding remain Commander actions.
+Non-custodial, read-only public Polymarket data. Open-source MIT license (see [LICENSE](./LICENSE)). Companion MV3 browser extension: [sharp-polymarket-overlay](https://github.com/adityawirawan002/sharp-polymarket-overlay).
