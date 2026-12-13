@@ -41,17 +41,21 @@ await writeFile(join(root, "dist/worker.mjs"), bytes);
 
 const manifest = {
   name: "sharp",
-  version: "1.0.0",
+  version: "2.0.0",
   builtAt: new Date().toISOString(),
   bytes: bytes.length,
   kib: Number((bytes.length / 1024).toFixed(1)),
   sha256,
-  exportsFetch: out.includes("export default { fetch }") && out.includes("export async function fetch"),
+  exportsFetch:
+    /export default\s*\{\s*fetch\b/.test(out) && out.includes("export async function fetch"),
+  exportsScheduled:
+    /export default\s*\{[^}]*\bscheduled\b[^}]*\}/.test(out) &&
+    out.includes("export async function scheduled"),
   zeroRuntimeDependencies: true,
   pageHtmlBytes: Buffer.byteLength(pageHtml, "utf8")
 };
 await writeFile(join(root, "dist/manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 
 console.log(
-  `built dist/worker.mjs  ${manifest.bytes} B (${manifest.kib} KiB)  sha256=${sha256.slice(0, 16)}…  exportsFetch=${manifest.exportsFetch}`
+  `built dist/worker.mjs  ${manifest.bytes} B (${manifest.kib} KiB)  sha256=${sha256.slice(0, 16)}…  exportsFetch=${manifest.exportsFetch}  exportsScheduled=${manifest.exportsScheduled}`
 );

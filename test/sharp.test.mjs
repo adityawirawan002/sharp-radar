@@ -9,7 +9,10 @@ import worker, {
   verifyBasePayment,
   verifySolanaPayment,
   loadSnapshot,
-  __resetSnapshotCache
+  __resetSnapshotCache,
+  __resetMemoryStore,
+  formatDiscordEmbed,
+  formatTelegramHtml
 } from "../dist/worker.mjs";
 
 const SECRET = "sharp-test-secret-0123456789abcdef";
@@ -28,6 +31,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
   __resetSnapshotCache();
+  __resetMemoryStore();
 });
 
 function request(path, init = {}) {
@@ -665,7 +669,7 @@ test("Solana: verifySolanaPayment also works directly", async () => {
   assert.equal(proof.chain, "solana");
 });
 
-test("optional KV replay protection rejects a reused transaction", async () => {
+test("optional KV replay protection idempotently returns the same key and blocks expired reuse", async () => {
   const store = new Map();
   const kvEnv = {
     ...ENV,
@@ -686,13 +690,31 @@ test("optional KV replay protection rejects a reused transaction", async () => {
     kvEnv
   );
   assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.equal(firstBody.replayProtection, true);
+  assert.equal(firstBody.replayed, false);
+  assert.ok(store.has(`tx:base:${txHash.toLowerCase()}`));
 
   const second = await worker.fetch(
     jsonRequest("/api/activate", { chain: "base", txHash }),
     kvEnv
   );
-  assert.equal(second.status, 409);
-  assert.equal((await second.json()).error.code, "tx_already_used");
+  assert.equal(second.status, 200);
+  const secondBody = await second.json();
+  assert.equal(secondBody.replayed, true);
+  assert.equal(secondBody.apiKey, firstBody.apiKey);
+  assert.equal(secondBody.expiresAt, firstBody.expiresAt);
+
+  // Once expired, reusing the same tx hash must fail closed with 409.
+  const stored = JSON.parse(store.get(`tx:base:${txHash.toLowerCase()}`));
+  stored.exp = Math.floor(Date.now() / 1000) - 10;
+  store.set(`tx:base:${txHash.toLowerCase()}`, JSON.stringify(stored));
+  const third = await worker.fetch(
+    jsonRequest("/api/activate", { chain: "base", txHash }),
+    kvEnv
+  );
+  assert.equal(third.status, 409);
+  assert.equal((await third.json()).error.code, "tx_already_used");
 });
 
 /* ------------------------------------------------------------------ */
@@ -786,13 +808,17 @@ test("discovery and health routes respond", async () => {
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
+  assert.equal(healthBody.version, "2.0.0");
   assert.equal(healthBody.signingSecret, true);
+  assert.equal(healthBody.storage, "memory");
 
   const openapi = await worker.fetch(request("/openapi.json"), ENV);
   assert.equal(openapi.status, 200);
   const openapiBody = await openapi.json();
   assert.equal(openapiBody.openapi, "3.1.0");
   assert.ok(openapiBody.paths["/api/activate"]);
+  assert.ok(openapiBody.paths["/api/pro/alerts"]);
+  assert.ok(openapiBody.paths["/api/pro/alerts/test"]);
 
   const llms = await worker.fetch(request("/llms.txt"), ENV);
   assert.equal(llms.status, 200);
@@ -805,11 +831,407 @@ test("discovery and health routes respond", async () => {
   assert.match(await sitemap.text(), /<loc>https:\/\/sharp\.monis\.dpdns\.org\/<\/loc>/);
 
   const server = await worker.fetch(request("/server.json"), ENV);
-  assert.equal((await server.json()).name, "io.github.adityawirawan002/sharp");
+  const serverBody = await server.json();
+  assert.equal(serverBody.name, "io.github.adityawirawan002/sharp");
+  assert.equal(serverBody.version, "2.0.0");
+  assert.ok(serverBody.description.length <= 100, `server.json description too long: ${serverBody.description.length}`);
 
   const page = await worker.fetch(request("/"), ENV);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Sharp feed/);
+  const html = await page.text();
+  assert.match(html, /Sharp feed/);
+  assert.match(html, /Real-Time Push Alerts/);
+  assert.match(html, /id="alert-discord"/);
+  assert.equal(typeof worker.fetch, "function");
+  assert.equal(typeof worker.scheduled, "function");
+});
+
+/* ------------------------------------------------------------------ */
+/* Real-Time Push Alerts & Cron Scheduler (v2.0.0)                     */
+/* ------------------------------------------------------------------ */
+
+function makeMockKv() {
+  const map = new Map();
+  return {
+    map,
+    kv: {
+      async get(key) {
+        return map.has(key) ? map.get(key) : null;
+      },
+      async put(key, value) {
+        map.set(key, String(value));
+      },
+      async delete(key) {
+        map.delete(key);
+      },
+      async list({ prefix = "" } = {}) {
+        const keys = [...map.keys()]
+          .filter((k) => k.startsWith(prefix))
+          .map((name) => ({ name }));
+        return { keys, list_complete: true };
+      }
+    }
+  };
+}
+
+async function makeProKey(ttlSec = 3600, txSuffix = "a") {
+  const now = Math.floor(Date.now() / 1000);
+  return signKey(
+    {
+      v: 1,
+      t: "pro",
+      exp: now + ttlSec,
+      iat: now,
+      chain: "base",
+      tx: "0x" + txSuffix.repeat(64),
+      amt: 15
+    },
+    SECRET
+  );
+}
+
+const VALID_DISCORD_WEBHOOK =
+  "https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKlMnOpQrStUvWxYz_0123456789-a";
+
+test("Pro alerts endpoints enforce auth, block SSRF webhook URLs, and support GET/POST/DELETE", async () => {
+  const { kv } = makeMockKv();
+  const kvEnv = { ...ENV, SHARP_KV: kv };
+
+  // Health reports kv storage when bound
+  const healthRes = await worker.fetch(request("/api/health"), kvEnv);
+  assert.equal((await healthRes.json()).storage, "kv");
+
+  // Unauthenticated calls rejected with 401
+  assert.equal((await worker.fetch(request("/api/pro/alerts"), kvEnv)).status, 401);
+  assert.equal(
+    (await worker.fetch(jsonRequest("/api/pro/alerts", { discordWebhookUrl: VALID_DISCORD_WEBHOOK }), kvEnv)).status,
+    401
+  );
+  assert.equal(
+    (await worker.fetch(request("/api/pro/alerts", { method: "DELETE" }), kvEnv)).status,
+    401
+  );
+  assert.equal(
+    (await worker.fetch(jsonRequest("/api/pro/alerts/test", {}), kvEnv)).status,
+    401
+  );
+
+  const key = await makeProKey(3600, "1");
+  const auth = { authorization: `Bearer ${key}` };
+
+  // Initially unconfigured
+  const initial = await worker.fetch(request("/api/pro/alerts", { headers: auth }), kvEnv);
+  assert.equal(initial.status, 200);
+  const initialBody = await initial.json();
+  assert.equal(initialBody.configured, false);
+  assert.equal(initialBody.alert, null);
+  assert.equal(initialBody.storage, "kv");
+  assert.equal(initialBody.subId.length, 16);
+
+  // Reject SSRF & non-Discord webhook URLs
+  for (const badUrl of [
+    "http://169.254.169.254/latest/meta-data/",
+    "https://evil.example/api/webhooks/123/abc",
+    "https://discord.com.evil.com/api/webhooks/123/abc",
+    "http://discord.com/api/webhooks/12345/abcdef",
+    "https://discord.com/api/webhooks/12345/abc?extra=1"
+  ]) {
+    const res = await worker.fetch(
+      jsonRequest("/api/pro/alerts", { discordWebhookUrl: badUrl }, auth),
+      kvEnv
+    );
+    assert.equal(res.status, 400, `expected 400 for ${badUrl}`);
+    assert.equal((await res.json()).error.code, "invalid_webhook_url");
+  }
+
+  // Reject missing destinations
+  const noDest = await worker.fetch(
+    jsonRequest("/api/pro/alerts", { minScore: 75 }, auth),
+    kvEnv
+  );
+  assert.equal(noDest.status, 400);
+  assert.equal((await noDest.json()).error.code, "missing_destination");
+
+  // Save valid Discord webhook subscription
+  const saved = await worker.fetch(
+    jsonRequest(
+      "/api/pro/alerts",
+      {
+        discordWebhookUrl: VALID_DISCORD_WEBHOOK,
+        minScore: 75,
+        minUsd: 8000,
+        query: "bitcoin",
+        enabled: true
+      },
+      auth
+    ),
+    kvEnv
+  );
+  assert.equal(saved.status, 200);
+  const savedBody = await saved.json();
+  assert.equal(savedBody.ok, true);
+  assert.equal(savedBody.configured, true);
+  assert.equal(savedBody.alert.discordWebhookUrl, VALID_DISCORD_WEBHOOK);
+  assert.equal(savedBody.alert.minScore, 75);
+  assert.equal(savedBody.alert.minUsd, 8000);
+  assert.equal(savedBody.alert.query, "bitcoin");
+
+  // GET returns stored config
+  const loaded = await worker.fetch(request("/api/pro/alerts", { headers: auth }), kvEnv);
+  assert.equal(loaded.status, 200);
+  const loadedBody = await loaded.json();
+  assert.equal(loadedBody.configured, true);
+  assert.equal(loadedBody.alert.discordWebhookUrl, VALID_DISCORD_WEBHOOK);
+  assert.equal(loadedBody.subId, savedBody.subId);
+
+  // DELETE removes config
+  const del = await worker.fetch(
+    request("/api/pro/alerts", { method: "DELETE", headers: auth }),
+    kvEnv
+  );
+  assert.equal(del.status, 200);
+  assert.equal((await del.json()).deleted, true);
+
+  const afterDel = await worker.fetch(request("/api/pro/alerts", { headers: auth }), kvEnv);
+  assert.equal((await afterDel.json()).configured, false);
+});
+
+test("POST /api/pro/alerts/test dispatches a valid Discord rich embed payload", async () => {
+  const { kv } = makeMockKv();
+  const kvEnv = { ...ENV, SHARP_KV: kv };
+  const key = await makeProKey(3600, "2");
+  const auth = { authorization: `Bearer ${key}` };
+
+  await worker.fetch(
+    jsonRequest("/api/pro/alerts", { discordWebhookUrl: VALID_DISCORD_WEBHOOK }, auth),
+    kvEnv
+  );
+
+  const deliveredPayloads = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === VALID_DISCORD_WEBHOOK) {
+      deliveredPayloads.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const res = await worker.fetch(jsonRequest("/api/pro/alerts/test", {}, auth), kvEnv);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.delivered, true);
+  assert.equal(body.httpStatus, 204);
+  assert.equal(deliveredPayloads.length, 1);
+
+  const payload = deliveredPayloads[0];
+  assert.equal(payload.username, "Sharp Whale Radar");
+  assert.equal(Array.isArray(payload.embeds), true);
+  assert.equal(payload.embeds.length, 1);
+  const embed = payload.embeds[0];
+  assert.match(embed.title, /^\[TEST\] \[Score 88\/100\]/);
+  assert.equal(typeof embed.color, "number");
+  assert.match(embed.description, /https:\/\/sharp\.monis\.dpdns\.org/);
+  const fieldNames = embed.fields.map((f) => f.name);
+  assert.deepEqual(fieldNames, ["Side", "Notional", "Price", "Liquidity %", "Wallets", "Flags"]);
+});
+
+test("scheduled() dispatches matching signals once, skips duplicates on 2nd run, and skips expired Pro keys", async () => {
+  const { kv, map } = makeMockKv();
+  const kvEnv = { ...ENV, SHARP_KV: kv, TRADE_PAGES: "1", MARKET_PAGES: "1" };
+
+  // Active subscriber
+  const activeKey = await makeProKey(3600, "3");
+  const saveRes = await worker.fetch(
+    jsonRequest(
+      "/api/pro/alerts",
+      {
+        discordWebhookUrl: VALID_DISCORD_WEBHOOK,
+        minScore: 70,
+        minUsd: 5000,
+        query: "btc"
+      },
+      { authorization: `Bearer ${activeKey}` }
+    ),
+    kvEnv
+  );
+  assert.equal(saveRes.status, 200);
+
+  // Inject an expired Pro subscriber into KV
+  const expiredWebhook =
+    "https://discord.com/api/webhooks/999999999999999999/ExpiredToken_1234567890";
+  map.set(
+    "alert:sub:deadbeef00000001",
+    JSON.stringify({
+      subId: "deadbeef00000001",
+      discordWebhookUrl: expiredWebhook,
+      telegramChatId: null,
+      minScore: 50,
+      minUsd: 1000,
+      query: "",
+      enabled: true,
+      tier: "pro",
+      exp: Math.floor(Date.now() / 1000) - 120
+    })
+  );
+
+  const nowTs = Math.floor(Date.now() / 1000);
+  const condId = "0x" + "7".repeat(64);
+  const sampleTrades = [
+    trade({
+      wallet: "0x" + "1".repeat(40),
+      conditionId: condId,
+      size: 20000,
+      price: 0.4,
+      ts: nowTs - 40,
+      tx: "0x" + "e".repeat(64),
+      title: "Will BTC hit $150k?"
+    }),
+    trade({
+      wallet: "0x" + "2".repeat(40),
+      conditionId: condId,
+      size: 15000,
+      price: 0.4,
+      ts: nowTs - 30,
+      tx: "0x" + "d".repeat(64),
+      title: "Will BTC hit $150k?"
+    }),
+    trade({
+      wallet: "0x" + "3".repeat(40),
+      conditionId: condId,
+      size: 15000,
+      price: 0.4,
+      ts: nowTs - 20,
+      tx: "0x" + "c".repeat(64),
+      title: "Will BTC hit $150k?"
+    })
+  ];
+  const sampleMarkets = [
+    market({
+      conditionId: condId,
+      question: "Will BTC hit $150k?",
+      liquidity: 80000,
+      endDate: new Date((nowTs + 4 * 3600) * 1000).toISOString()
+    })
+  ];
+
+  const sentUrls = [];
+  const sentPayloads = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("data-api.polymarket.com/v2/trades")) {
+      return responseJson({
+        data: sampleTrades,
+        pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+      });
+    }
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      return responseJson(sampleMarkets);
+    }
+    if (url === VALID_DISCORD_WEBHOOK || url === expiredWebhook) {
+      sentUrls.push(url);
+      sentPayloads.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  // First cron tick: dispatches to active subscriber only, skips expired
+  const firstRun = await worker.scheduled({}, kvEnv, {});
+  assert.equal(firstRun.ok, true);
+  assert.equal(firstRun.activeSubscribers, 1);
+  assert.equal(firstRun.expiredSkipped, 1);
+  assert.ok(firstRun.alertsSent >= 1, "expected at least one alert dispatched");
+  assert.ok(sentUrls.every((u) => u === VALID_DISCORD_WEBHOOK), "expired subscriber must not receive alerts");
+  assert.match(sentPayloads[0].embeds[0].description, /Will BTC hit \$150k\?/);
+
+  const countAfterFirst = sentUrls.length;
+
+  // Second cron tick with identical snapshot: 100% deduplicated
+  const secondRun = await worker.scheduled({}, kvEnv, {});
+  assert.equal(secondRun.ok, true);
+  assert.equal(secondRun.alertsSent, 0);
+  assert.ok(secondRun.duplicatesSkipped >= 1, "expected duplicate signals skipped");
+  assert.equal(sentUrls.length, countAfterFirst, "no duplicate Discord webhooks on 2nd run");
+});
+
+test("scheduled() enforces 60-minute rate limit on public Telegram alpha funnel channel", async () => {
+  const { kv, map } = makeMockKv();
+  const kvEnv = {
+    ...ENV,
+    SHARP_KV: kv,
+    SHARP_TG_BOT_TOKEN: "123456:TEST_BOT_TOKEN",
+    PUBLIC_TG_CHANNEL_ID: "@sharp_alpha_funnel",
+    TRADE_PAGES: "1",
+    MARKET_PAGES: "1"
+  };
+
+  const nowTs = Math.floor(Date.now() / 1000);
+  const fullWallet = "0x1234567890abcdef1234567890abcdef12345678";
+  const condId = "0x" + "8".repeat(64);
+  const sampleTrades = [
+    trade({
+      wallet: fullWallet,
+      conditionId: condId,
+      size: 200000,
+      price: 0.12,
+      ts: nowTs - 15,
+      tx: "0x" + "9".repeat(64),
+      title: "Will ETH flip $10k?"
+    })
+  ];
+  const sampleMarkets = [
+    market({
+      conditionId: condId,
+      question: "Will ETH flip $10k?",
+      liquidity: 50000,
+      endDate: new Date((nowTs + 3 * 3600) * 1000).toISOString()
+    })
+  ];
+
+  const tgMessages = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("data-api.polymarket.com/v2/trades")) {
+      return responseJson({
+        data: sampleTrades,
+        pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+      });
+    }
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      return responseJson(sampleMarkets);
+    }
+    if (url.includes("api.telegram.org/bot123456:TEST_BOT_TOKEN/sendMessage")) {
+      tgMessages.push(JSON.parse(init.body));
+      return responseJson({ ok: true, result: { message_id: tgMessages.length } });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  // First run posts exactly 1 masked alert with CTA
+  const run1 = await worker.scheduled({}, kvEnv, {});
+  assert.equal(run1.ok, true);
+  assert.equal(run1.publicChannelPosted, true);
+  assert.equal(run1.publicChannelRateLimited, false);
+  assert.equal(tgMessages.length, 1);
+  assert.equal(tgMessages[0].chat_id, "@sharp_alpha_funnel");
+  assert.equal(tgMessages[0].parse_mode, "HTML");
+  assert.ok(!tgMessages[0].text.includes(fullWallet), "public channel must mask full wallet");
+  assert.ok(tgMessages[0].text.includes("0x1234…5678"), "public channel should show masked wallet");
+  assert.ok(
+    tgMessages[0].text.includes(
+      "Instant unmasked alerts + Discord Webhook + API ($5/wk USDC): https://sharp.monis.dpdns.org"
+    )
+  );
+  assert.ok(map.has("public_channel_last_ts"));
+
+  // Second run within 60 min is rate-limited
+  const run2 = await worker.scheduled({}, kvEnv, {});
+  assert.equal(run2.ok, true);
+  assert.equal(run2.publicChannelPosted, false);
+  assert.equal(run2.publicChannelRateLimited, true);
+  assert.equal(tgMessages.length, 1);
 });
 
 /* ------------------------------------------------------------------ */

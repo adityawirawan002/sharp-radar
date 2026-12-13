@@ -241,6 +241,55 @@
     .plan .tag{font-family:var(--mono);font-size:8px;color:var(--acid);letter-spacing:.08em}
     .panel .btn{width:100%;margin-top:13px}
     .micro{font-family:var(--mono);font-size:8px;letter-spacing:.08em;color:var(--muted-2);margin-top:11px;line-height:1.6}
+    /* push alerts card inside Pro desk */
+    .alerts-card{
+      margin-top:16px;padding:14px;border:1px solid var(--line);border-radius:13px;
+      background:#0a0b0d;min-width:0;overflow:hidden;
+    }
+    .alerts-card.unlocked{border-color:rgba(200,255,77,.28);background:rgba(200,255,77,.025)}
+    .alerts-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+    .alerts-title{font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--text);font-weight:700}
+    .alerts-badge{
+      flex:0 0 auto;padding:3px 7px;border-radius:999px;font-family:var(--mono);font-size:8px;
+      letter-spacing:.12em;text-transform:uppercase;border:1px solid rgba(200,255,77,.35);
+      color:var(--acid);background:rgba(200,255,77,.07);
+    }
+    .alerts-badge.locked{border-color:var(--line);color:var(--muted);background:transparent}
+    .alerts-sub{font-size:11px;color:var(--muted);line-height:1.5;margin:0 0 11px}
+    .alerts-preview-list{display:flex;flex-direction:column;gap:6px;margin:0 0 10px;padding:0;list-style:none}
+    .alerts-preview-list li{font-family:var(--mono);font-size:9px;color:#b8babf;display:flex;align-items:center;gap:6px}
+    .alerts-preview-list li::before{content:"▸";color:var(--acid)}
+    .alerts-form{display:flex;flex-direction:column;gap:10px;min-width:0}
+    .alert-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+    .alert-field label{
+      display:flex;align-items:center;justify-content:space-between;gap:6px;
+      font-family:var(--mono);font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);
+    }
+    .alert-field label b{color:var(--acid);font-weight:700}
+    .alert-field input[type="url"],
+    .alert-field input[type="text"],
+    .alert-field input[type="number"]{
+      width:100%;min-width:0;height:36px;border-radius:8px;border:1px solid var(--line);
+      background:#08090a;color:var(--text);padding:0 10px;font-family:var(--mono);font-size:10px;outline:none;
+    }
+    .alert-field input:focus{border-color:rgba(200,255,77,.45)}
+    .alert-field input[type="range"]{width:100%;accent-color:var(--acid);margin:2px 0}
+    .alert-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:0}
+    .alert-toggle{
+      display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:9px;
+      color:#d2cfc6;cursor:pointer;user-select:none;
+    }
+    .alert-toggle input{accent-color:var(--acid);width:14px;height:14px;margin:0}
+    .alert-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:2px}
+    .alert-actions .btn{margin-top:0;min-height:36px;padding:0 10px;font-size:9px;width:100%}
+    .alert-clear{
+      background:transparent;border:0;padding:4px 0 0;color:var(--muted-2);
+      font-family:var(--mono);font-size:8px;letter-spacing:.1em;text-transform:uppercase;text-align:right;
+    }
+    .alert-clear:hover{color:var(--red)}
+    .alert-status{min-height:15px;font-family:var(--mono);font-size:9px;line-height:1.45;color:var(--muted);word-break:break-word}
+    .alert-status.ok{color:var(--acid)}
+    .alert-status.err{color:var(--red)}
     .steps{display:flex;flex-direction:column;gap:13px;margin-top:15px}
     .step{display:flex;gap:10px}
     .step-num{flex:0 0 21px;height:21px;border-radius:50%;border:1px solid #33363c;display:grid;place-items:center;font-family:var(--mono);font-size:9px;color:var(--acid)}
@@ -356,6 +405,7 @@
       .pro-filters .wide{grid-column:1/-1}
       .modal{padding:20px;border-radius:18px}
       .modal-plans{grid-template-columns:1fr}
+      .alert-grid,.alert-actions{grid-template-columns:1fr}
       .footer-inner{flex-direction:column}
     }
     @media(prefers-reduced-motion:reduce){
@@ -445,7 +495,7 @@
       <aside class="side">
         <section class="panel pro-panel" id="pricing">
           <h3>Pro desk</h3>
-          <p>Full wallets, cluster breakdowns, 50 signals, filters, and CSV. Paid on-chain in USDC. No account. No KYC. No Stripe.</p>
+          <p>Full wallets, cluster breakdowns, 50 signals, filters, CSV, and real-time Discord &amp; Telegram push alerts. Paid on-chain in USDC. No account. No KYC. No Stripe.</p>
           <div class="plan-list">
             <div class="plan">
               <div>
@@ -465,6 +515,59 @@
           <button class="btn primary" data-action="open-pro">Activate with USDC</button>
           <button class="btn ghost" data-action="signout" id="signout-btn" hidden style="margin-top:8px">Sign out / switch key</button>
           <div class="micro">Base or Solana USDC · instant self-verifying key</div>
+
+          <div class="alerts-card" id="alerts-card">
+            <div class="alerts-head">
+              <span class="alerts-title">Real-Time Push Alerts</span>
+              <span class="alerts-badge locked" id="alerts-badge">PRO</span>
+            </div>
+
+            <div id="alerts-locked">
+              <p class="alerts-sub">Get whale &amp; cluster alerts pushed to your Discord Webhook or Telegram every 2 min — zero Stripe, zero KYC.</p>
+              <ul class="alerts-preview-list">
+                <li>Rich Discord Embeds (unlimited servers)</li>
+                <li>Telegram HTML cards with full Pro wallets</li>
+                <li>Custom sharpScore, min USD &amp; market filters</li>
+              </ul>
+              <button class="btn ghost" type="button" data-action="open-pro" style="margin-top:4px;min-height:36px;font-size:9px">Unlock Pro for push alerts</button>
+            </div>
+
+            <form class="alerts-form" id="alerts-form" hidden>
+              <p class="alerts-sub">Discord Webhook &amp; Telegram alerts check every 2 min with 6h signal dedup.</p>
+              <label class="alert-toggle">
+                <input id="alert-enabled" type="checkbox" checked>
+                <span>Enable real-time push alerts</span>
+              </label>
+              <div class="alert-field">
+                <label for="alert-discord">Discord Webhook URL</label>
+                <input id="alert-discord" type="url" placeholder="https://discord.com/api/webhooks/..." autocomplete="off">
+              </div>
+              <div class="alert-field">
+                <label for="alert-telegram">Telegram Chat ID <span style="opacity:.6">(optional)</span></label>
+                <input id="alert-telegram" type="text" placeholder="-1001234567890 or @channel" autocomplete="off">
+              </div>
+              <div class="alert-field">
+                <label for="alert-score">Min sharpScore <b id="alert-score-val">70</b></label>
+                <input id="alert-score" type="range" min="0" max="100" step="1" value="70">
+              </div>
+              <div class="alert-grid">
+                <div class="alert-field">
+                  <label for="alert-min-usd">Min USD</label>
+                  <input id="alert-min-usd" type="number" min="0" step="500" value="5000">
+                </div>
+                <div class="alert-field">
+                  <label for="alert-query">Query filter</label>
+                  <input id="alert-query" type="text" maxlength="100" placeholder="btc, election…">
+                </div>
+              </div>
+              <div class="alert-actions">
+                <button class="btn primary" type="submit" id="alert-save-btn">Save alerts</button>
+                <button class="btn ghost" type="button" id="alert-test-btn" data-action="test-alert">Send test alert</button>
+              </div>
+              <button class="alert-clear" type="button" id="alert-delete-btn" data-action="delete-alert" hidden>Remove subscription</button>
+              <div class="alert-status" id="alert-status" role="status" aria-live="polite"></div>
+            </form>
+          </div>
         </section>
 
         <section class="panel">
@@ -730,6 +833,7 @@
         $("#pro-chip").classList.toggle("on", Boolean(state.key));
         $("#signout-btn").hidden = !state.key;
         $("#pro-filters").hidden = !state.key;
+        syncAlertsVisibility();
         $("#feed-sub").textContent = pro
           ? "Pro feed · full wallets, clusters, filters and CSV"
           : "Top headline signals · wallets masked on free tier";
@@ -852,6 +956,7 @@
           $("#pro-chip").classList.add("on");
           toast("Pro activated");
           await load();
+          await loadAlertsConfig();
         } catch (error) {
           errorEl.textContent = error.message;
         } finally {
@@ -867,6 +972,7 @@
         }
         closeModal();
         load();
+        loadAlertsConfig();
       }
 
       function signOut() {
@@ -875,8 +981,144 @@
         clearStoredKey();
         $("#pro-chip").classList.remove("on");
         closeModal();
+        syncAlertsVisibility();
         load();
         toast("Signed out");
+      }
+
+      function setAlertStatus(message, kind = "") {
+        const el = $("#alert-status");
+        if (!el) return;
+        el.textContent = message || "";
+        el.className = "alert-status" + (kind ? " " + kind : "");
+      }
+
+      function syncAlertsVisibility() {
+        const unlocked = Boolean(state.key);
+        const card = $("#alerts-card");
+        const badge = $("#alerts-badge");
+        const lockedEl = $("#alerts-locked");
+        const formEl = $("#alerts-form");
+        if (!card) return;
+        card.classList.toggle("unlocked", unlocked);
+        if (badge) {
+          badge.textContent = unlocked ? "ACTIVE" : "PRO";
+          badge.classList.toggle("locked", !unlocked);
+        }
+        if (lockedEl) lockedEl.hidden = unlocked;
+        if (formEl) formEl.hidden = !unlocked;
+      }
+
+      async function loadAlertsConfig() {
+        syncAlertsVisibility();
+        if (!state.key) return;
+        try {
+          const data = await api("/api/pro/alerts", {
+            headers: { authorization: "Bearer " + state.key }
+          });
+          const cfg = data.alert;
+          if (cfg) {
+            $("#alert-enabled").checked = cfg.enabled !== false;
+            $("#alert-discord").value = cfg.discordWebhookUrl || "";
+            $("#alert-telegram").value = cfg.telegramChatId || "";
+            $("#alert-score").value = String(cfg.minScore ?? 70);
+            $("#alert-score-val").textContent = String(cfg.minScore ?? 70);
+            $("#alert-min-usd").value = String(cfg.minUsd ?? 5000);
+            $("#alert-query").value = cfg.query || "";
+            $("#alert-delete-btn").hidden = false;
+            setAlertStatus(
+              (cfg.enabled === false ? "Paused" : "Active") + " · storage: " + (data.storage || "memory"),
+              cfg.enabled === false ? "" : "ok"
+            );
+          } else {
+            $("#alert-delete-btn").hidden = true;
+            setAlertStatus("No destination saved yet.");
+          }
+        } catch (error) {
+          if (error.status !== 401) {
+            setAlertStatus(error.message || "Could not load alert settings.", "err");
+          }
+        }
+      }
+
+      async function saveAlertsConfig(event) {
+        if (event) event.preventDefault();
+        if (!state.key) {
+          openModal();
+          return;
+        }
+        const btn = $("#alert-save-btn");
+        btn.disabled = true;
+        btn.textContent = "Saving…";
+        setAlertStatus("");
+        try {
+          const payload = {
+            discordWebhookUrl: $("#alert-discord").value.trim() || undefined,
+            telegramChatId: $("#alert-telegram").value.trim() || undefined,
+            minScore: Number($("#alert-score").value || 70),
+            minUsd: Number($("#alert-min-usd").value || 0),
+            query: $("#alert-query").value.trim(),
+            enabled: $("#alert-enabled").checked
+          };
+          const data = await api("/api/pro/alerts", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer " + state.key
+            },
+            body: JSON.stringify(payload)
+          });
+          $("#alert-delete-btn").hidden = false;
+          setAlertStatus("Saved · sub " + data.subId + " (" + (data.storage || "memory") + ")", "ok");
+          toast("Push alerts saved");
+        } catch (error) {
+          setAlertStatus(error.message || "Failed to save alerts.", "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Save alerts";
+        }
+      }
+
+      async function sendTestAlert() {
+        if (!state.key) {
+          openModal();
+          return;
+        }
+        const btn = $("#alert-test-btn");
+        btn.disabled = true;
+        btn.textContent = "Sending…";
+        try {
+          const data = await api("/api/pro/alerts/test", {
+            method: "POST",
+            headers: { authorization: "Bearer " + state.key }
+          });
+          setAlertStatus("Test delivered (HTTP " + (data.httpStatus || 200) + ")", "ok");
+          toast("Test alert sent");
+        } catch (error) {
+          const statusInfo = error.body?.httpStatus ? " (HTTP " + error.body.httpStatus + ")" : "";
+          setAlertStatus((error.message || "Test delivery failed") + statusInfo, "err");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Send test alert";
+        }
+      }
+
+      async function deleteAlertsConfig() {
+        if (!state.key) return;
+        try {
+          await api("/api/pro/alerts", {
+            method: "DELETE",
+            headers: { authorization: "Bearer " + state.key }
+          });
+          $("#alert-discord").value = "";
+          $("#alert-telegram").value = "";
+          $("#alert-query").value = "";
+          $("#alert-delete-btn").hidden = true;
+          setAlertStatus("Alert subscription removed.");
+          toast("Alerts removed");
+        } catch (error) {
+          setAlertStatus(error.message || "Could not remove alerts.", "err");
+        }
       }
 
       async function downloadCsv() {
@@ -962,6 +1204,14 @@
         else if (action === "use-key") useKey();
         else if (action === "signout") signOut();
         else if (action === "download-csv") downloadCsv();
+        else if (action === "test-alert") sendTestAlert();
+        else if (action === "delete-alert") deleteAlertsConfig();
+      });
+
+      $("#alerts-form")?.addEventListener("submit", saveAlertsConfig);
+      $("#alert-score")?.addEventListener("input", (event) => {
+        const el = $("#alert-score-val");
+        if (el) el.textContent = event.target.value;
       });
 
       document.addEventListener("keydown", (event) => {
@@ -987,7 +1237,9 @@
         bindFilters();
         if (state.key) $("#pro-chip").classList.add("on");
         $("#signout-btn").hidden = !state.key;
+        syncAlertsVisibility();
         load();
+        if (state.key) loadAlertsConfig();
         schedule();
       }
 

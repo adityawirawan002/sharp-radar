@@ -1,12 +1,22 @@
 # Sharp
 
-**Prediction-market sharp-move and whale-cluster intelligence.**
+**Prediction-market sharp-move, whale-cluster, and real-time Discord/Telegram push alerts SaaS (v2.0.0).**
 
 Live target: **https://sharp.monis.dpdns.org**
 
 Sharp scans 100% public, read-only Polymarket data and ranks recent order flow into a
-deterministic 0–100 `sharpScore`. It is a data product, not a trading bot: no custody,
-no execution, no keys, no KYC, no Stripe.
+deterministic 0–100 `sharpScore`, with real-time **Discord Webhook** and **Telegram** push
+alerts every 2 minutes via Cloudflare Cron Triggers. It is a data product, not a trading bot:
+no custody, no execution, no keys, no KYC, no Stripe.
+
+## Glama MCP Directory
+
+[![Sharp Radar MCP server](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar/badge)](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar)
+
+Sharp exposes both a remote **Streamable HTTP MCP** endpoint (`https://sharp.monis.dpdns.org/mcp`)
+and an embedded zero-dependency **stdio MCP bridge** (`bin/sharp-radar-mcp.mjs`) for Claude Desktop,
+Cursor, Windsurf, Cline, and Codex. See the listing on
+[Glama MCP](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar).
 
 ## What it surfaces
 
@@ -25,20 +35,26 @@ no execution, no keys, no KYC, no Stripe.
 | Tier | What you get | Price |
 |---|---|---|
 | Free | `GET /api/signals` — top 8 headline signals, wallet addresses masked, tx hashes hidden, no cluster breakdowns | $0 |
-| 7-Day Pass | `GET /api/pro/signals` + `POST /mcp` — up to 50 signals, full wallets, tx hashes, filters, CSV | **5 USDC / 7 days** |
+| 7-Day Pass | `GET /api/pro/signals` + `POST /mcp` + **Real-Time Discord Webhook & Telegram Push Alerts** (`/api/pro/alerts`) — up to 50 signals, full wallets, tx hashes, filters, CSV | **5 USDC / 7 days** |
 | Pro 30 | Same, for a full month | **15 USDC / 30 days** |
 
-Keys are stateless HMAC-SHA256 bearer tokens. No account, database, or session is required.
+Keys are stateless HMAC-SHA256 bearer tokens. Alert subscriptions are keyed deterministically by
+`sha256(key).slice(0, 16)` in `SHARP_KV` (with in-memory fallback in local dev/tests) — no PII or
+account table required.
 
 ## Live endpoints
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/` | Dark editorial “Sharp Money Radar” dashboard + USDC activation modal |
-| `GET` | `/api/health` | Service/config health |
+| `GET` | `/` | Dark editorial “Sharp Money Radar” dashboard + USDC activation modal + Pro Push Alerts UI |
+| `GET` | `/api/health` | Service/config health (`version`, `storage: "kv" \| "memory"`, alerts cron status) |
 | `GET` | `/api/signals` | Free headline feed (8 rows, wallets masked) |
 | `GET` | `/api/pro/signals` | Pro feed (Bearer key; 50 rows, full wallets, filters, CSV) |
-| `POST` | `/api/activate` | Verify a Base/Solana USDC transfer and issue a signed key |
+| `GET` | `/api/pro/alerts` | Fetch current Pro Discord Webhook / Telegram alert config |
+| `POST` | `/api/pro/alerts` | Register/update Discord Webhook & Telegram push alerts (strict SSRF validation) |
+| `DELETE` | `/api/pro/alerts` | Remove Pro push alert subscription |
+| `POST` | `/api/pro/alerts/test` | Send a live formatted test alert (Discord Embed or Telegram HTML card) |
+| `POST` | `/api/activate` | Verify a Base/Solana USDC transfer and issue a signed key (idempotent KV replay protection) |
 | `POST` | `/mcp` | MCP 2025-03-26 JSON-RPC: `get_sharp_signals`, `get_pro_signals` |
 | `GET` | `/openapi.json` | OpenAPI 3.1 |
 | `GET` | `/llms.txt` | Agent-readable API/pricing summary |
@@ -228,6 +244,37 @@ MCP client config:
 }
 ```
 
+### Embedded Stdio MCP Bridge (`bin/sharp-radar-mcp.mjs`)
+
+For local stdio MCP hosts (Claude Desktop, Cursor, Windsurf, Cline, Codex):
+
+```bash
+node ./bin/sharp-radar-mcp.mjs --help
+node ./bin/sharp-radar-mcp.mjs --signals --limit 5
+SHARP_PRO_KEY="sharp_..." node ./bin/sharp-radar-mcp.mjs --stdio
+```
+
+### Real-Time Push Alerts (Pro)
+
+Configure a Discord Webhook (unlimited servers, zero Discord 100-server Stripe-KYC cap) and/or
+Telegram chat ID:
+
+```bash
+curl -sS -X POST https://sharp.monis.dpdns.org/api/pro/alerts \
+  -H "content-type: application/json" \
+  -H "Authorization: Bearer sharp_..." \
+  -d '{"discordWebhookUrl":"https://discord.com/api/webhooks/123456/token","minScore":75,"minUsd":5000,"query":""}'
+
+# Verify delivery immediately:
+curl -sS -X POST https://sharp.monis.dpdns.org/api/pro/alerts/test \
+  -H "Authorization: Bearer sharp_..."
+```
+
+The Cloudflare Cron Trigger (`*/2 * * * *`) scans Polymarket signals, deduplicates sent signal IDs
+in `SHARP_KV` (`seen:<id>`, 6h TTL), dispatches rich Discord Embeds / Telegram HTML cards to active
+unexpired Pro subscribers, and (when `SHARP_TG_BOT_TOKEN` + `PUBLIC_TG_CHANNEL_ID` are set)
+posts at most 1 masked `sharpScore >= 72` headline alert per 60 minutes to the public alpha channel.
+
 ## Build and test
 
 ```bash
@@ -235,7 +282,7 @@ cd /home/kkali/Pictures/moni/work/passive/sharp
 npm test
 ```
 
-The test script builds `dist/worker.mjs` and runs **22 tests**. On this Node 24 host the
+The test script builds `dist/worker.mjs` and runs **26 tests**. On this Node 24 host the
 live smoke test needs IPv4-first DNS; the npm script sets:
 
 ```
@@ -250,8 +297,8 @@ npm run live-preview          # read-only live Polymarket probe, prints top sign
 npm run preview               # local Worker at http://127.0.0.1:8787
 ```
 
-Current build: **109,672 bytes (107.1 KiB)**, zero runtime dependencies,
-`exportsFetch: true`, well under the 500 KB cap.
+Current build: **~148 KiB**, zero runtime dependencies,
+`exportsFetch: true`, `exportsScheduled: true`, well under the 500 KB cap.
 
 ### Test coverage
 
@@ -265,7 +312,10 @@ Current build: **109,672 bytes (107.1 KiB)**, zero runtime dependencies,
   malformed hash, RPC outage.
 - Solana activation: $5 pass, $15 Pro, wrong recipient, insufficient, failed, not found,
   malformed signature, RPC outage.
-- Optional KV replay rejection (409).
+- Optional KV idempotent replay protection (`tx:<chain>:<hash>`) + expired reuse rejection (409).
+- Pro push alerts CRUD (`/api/pro/alerts`), 401 auth enforcement, strict Discord webhook SSRF validation.
+- `POST /api/pro/alerts/test` Discord rich embed payload & HTTP status verification.
+- `scheduled()` cron handler: active Pro dispatch, 6h dedup on 2nd run, expired Pro key skip, and 60-min public Telegram alpha funnel rate limit with masked wallet + CTA.
 - MCP initialize, tools/list, free tool, Pro tool auth.
 - `/openapi.json`, `/llms.txt`, `/robots.txt`, `/sitemap.xml`, `/server.json`, `/`.
 - Live read-only Polymarket smoke: real trades + markets → real signals.
@@ -305,11 +355,17 @@ curl -sS https://sharp.monis.dpdns.org/api/health | jq
 curl -sS https://sharp.monis.dpdns.org/api/signals | jq '.stats'
 ```
 
-Optional KV replay protection:
+Bind `SHARP_KV` (required for persistent Pro push alerts, 6h dedup, public channel rate-limiting,
+and idempotent `/api/activate` replay protection):
 
 ```bash
 npx wrangler kv namespace create SHARP_KV
 # paste the returned id into wrangler.toml, uncomment [[kv_namespaces]]
+
+# Optional: enable Telegram Pro alerts + Public Alpha Funnel channel
+npx wrangler secret put SHARP_TG_BOT_TOKEN
+# and uncomment PUBLIC_TG_CHANNEL_ID in wrangler.toml [vars]
+
 npx wrangler deploy
 ```
 
@@ -323,11 +379,12 @@ npx wrangler tail sharp
 
 ```
 src/worker.mjs      zero-dependency Worker: ingestion, signal engine, auth,
-                    activation verifiers, MCP, OpenAPI/llms/SEO routes
-src/page.html       dashboard (inline CSS/JS, no external assets)
+                    activation verifiers, push alerts + cron, MCP, OpenAPI/llms/SEO
+src/page.html       dashboard + Pro Push Alerts UI (inline CSS/JS, no external assets)
+bin/sharp-radar-mcp.mjs  zero-dependency stdio MCP bridge & CLI
 scripts/build.mjs   inlines page.html into dist/worker.mjs, verifies no imports,
-                    writes dist/manifest.json (bytes, sha256, exportsFetch)
-test/sharp.test.mjs node:test suite (22 tests, including a live smoke)
+                    writes dist/manifest.json (bytes, sha256, exportsFetch, exportsScheduled)
+test/sharp.test.mjs node:test suite (26 tests, including a live smoke)
 ```
 
 Runtime flow:

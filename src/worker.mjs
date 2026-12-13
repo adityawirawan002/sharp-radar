@@ -10,7 +10,7 @@
  * PAGE_HTML assignment below.
  */
 
-const VERSION = "1.0.0";
+const VERSION = "2.0.0";
 const SERVICE = "sharp";
 const BASE_URL = "https://sharp.monis.dpdns.org";
 const USER_AGENT = `Sharp/${VERSION} (+${BASE_URL})`;
@@ -72,7 +72,7 @@ const FLAG_ORDER = [
 
 const CORS = {
   "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET,POST,OPTIONS",
+  "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
   "access-control-allow-headers": "content-type,authorization,mcp-protocol-version",
   "access-control-max-age": "86400"
 };
@@ -179,6 +179,107 @@ async function hmacSha256(secret, message) {
   );
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
   return new Uint8Array(signature);
+}
+
+async function sha256Hex(message) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(message)));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/* ------------------------------------------------------------------ */
+/* Storage abstraction (SHARP_KV with in-memory Map fallback)          */
+/* ------------------------------------------------------------------ */
+
+const memoryStore = new Map();
+
+export function __resetMemoryStore() {
+  memoryStore.clear();
+}
+
+function isKvBound(env) {
+  const kv = env?.SHARP_KV;
+  return Boolean(kv && typeof kv.get === "function" && typeof kv.put === "function");
+}
+
+function storageMode(env) {
+  return isKvBound(env) ? "kv" : "memory";
+}
+
+function memGet(key) {
+  const entry = memoryStore.get(key);
+  if (!entry) return null;
+  if (entry.exp !== null && Date.now() >= entry.exp) {
+    memoryStore.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function memPut(key, value, expirationTtl) {
+  const exp =
+    Number.isFinite(expirationTtl) && expirationTtl > 0
+      ? Date.now() + expirationTtl * 1000
+      : null;
+  memoryStore.set(key, { value: String(value), exp });
+}
+
+async function kvGet(env, key) {
+  if (isKvBound(env)) {
+    return await env.SHARP_KV.get(key);
+  }
+  return memGet(key);
+}
+
+async function kvPut(env, key, value, options = {}) {
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
+  const ttl = Number.isFinite(options.expirationTtl) && options.expirationTtl > 0
+    ? Math.max(60, Math.floor(options.expirationTtl))
+    : undefined;
+  if (isKvBound(env)) {
+    await env.SHARP_KV.put(key, serialized, ttl ? { expirationTtl: ttl } : undefined);
+    return;
+  }
+  memPut(key, serialized, ttl);
+}
+
+async function kvDelete(env, key) {
+  if (isKvBound(env)) {
+    if (typeof env.SHARP_KV.delete === "function") {
+      await env.SHARP_KV.delete(key);
+    }
+    return;
+  }
+  memoryStore.delete(key);
+}
+
+async function kvListKeys(env, prefix) {
+  if (isKvBound(env)) {
+    if (typeof env.SHARP_KV.list !== "function") return [];
+    const names = [];
+    let cursor;
+    for (let page = 0; page < 20; page += 1) {
+      const res = await env.SHARP_KV.list(cursor ? { prefix, cursor } : { prefix });
+      const keys = Array.isArray(res?.keys) ? res.keys : [];
+      for (const item of keys) {
+        if (item?.name) names.push(item.name);
+      }
+      if (res?.list_complete || !res?.cursor) break;
+      cursor = res.cursor;
+    }
+    return names;
+  }
+  const nowMs = Date.now();
+  const names = [];
+  for (const [k, entry] of memoryStore.entries()) {
+    if (entry.exp !== null && nowMs >= entry.exp) {
+      memoryStore.delete(k);
+      continue;
+    }
+    if (k.startsWith(prefix)) names.push(k);
+  }
+  return names;
 }
 
 function jsonResponse(data, status = 200, extraHeaders = {}) {
@@ -1235,31 +1336,73 @@ async function handleActivate(request, env) {
     return errorResponse(proof.status, proof.code, proof.message, proof.details);
   }
 
-  const kv = env.SHARP_KV;
-  const hasKv = kv && typeof kv.get === "function" && typeof kv.put === "function";
+  const hasKv = isKvBound(env);
+  const replayKey = `tx:${chain}:${txHash.toLowerCase()}`;
+  const legacyReplayKey = `sharp:tx:${chain}:${txHash.toLowerCase()}`;
   if (hasKv) {
-    const replayKey = `sharp:tx:${chain}:${txHash.toLowerCase()}`;
     try {
-      const seen = await kv.get(replayKey);
-      if (seen) {
+      const seenRaw = (await env.SHARP_KV.get(replayKey)) || (await env.SHARP_KV.get(legacyReplayKey));
+      if (seenRaw) {
+        let seen = null;
+        try {
+          seen = JSON.parse(seenRaw);
+        } catch {
+          seen = null;
+        }
+        if (seen && typeof seen.apiKey === "string" && Number.isFinite(seen.exp)) {
+          if (seen.exp <= nowSec()) {
+            return errorResponse(
+              409,
+              "tx_already_used",
+              "This transaction's Sharp pass has already expired and cannot be reused."
+            );
+          }
+          return jsonResponse(
+            {
+              ok: true,
+              tier: seen.tier,
+              plan: seen.plan,
+              amountUsdc: seen.amountUsdc,
+              chain: seen.chain || chain,
+              txHash: seen.txHash || proof.txHash,
+              apiKey: seen.apiKey,
+              expiresAt: seen.expiresAt || new Date(seen.exp * 1000).toISOString(),
+              expiresInDays: seen.expiresInDays,
+              usage: {
+                authorization: `Bearer ${seen.apiKey}`,
+                endpoints: [
+                  "GET /api/pro/signals",
+                  "GET /api/pro/alerts",
+                  "POST /api/pro/alerts",
+                  "POST /mcp"
+                ]
+              },
+              replayProtection: true,
+              replayed: true,
+              note: "Returned existing key for this transaction (idempotent replay protection)."
+            },
+            200,
+            { "cache-control": "no-store" }
+          );
+        }
         return errorResponse(
           409,
           "tx_already_used",
           "This transaction has already been used to activate a Sharp key."
         );
       }
-      await kv.put(replayKey, JSON.stringify({ at: nowSec(), amountUsdc: proof.amountUsdc }), {
-        expirationTtl: TX_MAX_AGE_SECONDS
-      });
     } catch {
-      /* KV is optional; stateless keys still work without it */
+      /* KV read failed; fall through to stateless minting */
     }
   }
 
   const tier = proof.amountUsdc >= 15 ? "pro" : "pass";
   const days = tier === "pro" ? PRO_DAYS : PASS_DAYS;
+  const plan = tier === "pro" ? "$15 / 30 days" : "$5 / 7 days";
   const issuedAt = nowSec();
   const expires = issuedAt + days * 86400;
+  const expiresAt = new Date(expires * 1000).toISOString();
+  const amountUsdc = Number(proof.amountUsdc.toFixed(6));
   const payload = {
     v: 1,
     t: tier,
@@ -1267,31 +1410,683 @@ async function handleActivate(request, env) {
     iat: issuedAt,
     chain,
     tx: txHash.toLowerCase(),
-    amt: Number(proof.amountUsdc.toFixed(6))
+    amt: amountUsdc
   };
   const apiKey = await signKey(payload, env.SIGNING_SECRET);
+
+  if (hasKv) {
+    try {
+      await env.SHARP_KV.put(
+        replayKey,
+        JSON.stringify({
+          at: issuedAt,
+          exp: expires,
+          expiresAt,
+          expiresInDays: days,
+          tier,
+          plan,
+          amountUsdc,
+          chain,
+          txHash: proof.txHash,
+          apiKey
+        }),
+        { expirationTtl: TX_MAX_AGE_SECONDS }
+      );
+    } catch {
+      /* KV is optional; stateless keys still work without it */
+    }
+  }
 
   return jsonResponse(
     {
       ok: true,
       tier,
-      plan: tier === "pro" ? "$15 / 30 days" : "$5 / 7 days",
-      amountUsdc: Number(proof.amountUsdc.toFixed(6)),
+      plan,
+      amountUsdc,
       chain,
       txHash: proof.txHash,
       apiKey,
-      expiresAt: new Date(expires * 1000).toISOString(),
+      expiresAt,
       expiresInDays: days,
       usage: {
         authorization: `Bearer ${apiKey}`,
-        endpoints: ["GET /api/pro/signals", "POST /mcp"]
+        endpoints: [
+          "GET /api/pro/signals",
+          "GET /api/pro/alerts",
+          "POST /api/pro/alerts",
+          "POST /mcp"
+        ]
       },
       replayProtection: Boolean(hasKv),
+      replayed: false,
       note: "Store this key securely. It is stateless and valid until expiry."
     },
     200,
     { "cache-control": "no-store" }
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* Real-Time Push Alerts (Discord Webhooks + Telegram + Public Funnel) */
+/* ------------------------------------------------------------------ */
+
+const DISCORD_WEBHOOK_RE =
+  /^https:\/\/(discord\.com|discordapp\.com)\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
+const TELEGRAM_CHAT_ID_RE = /^(?:-?\d{5,20}|@[A-Za-z0-9_]{5,32})$/;
+const ALERT_SUB_PREFIX = "alert:sub:";
+const ALERT_SEEN_PREFIX = "seen:";
+const PUBLIC_SEEN_PREFIX = "seen:public:";
+const PUBLIC_CHANNEL_LAST_TS_KEY = "public_channel_last_ts";
+const SEEN_TTL_SECONDS = 6 * 3600;
+const PUBLIC_CHANNEL_COOLDOWN_SECONDS = 3600;
+const PUBLIC_CHANNEL_MIN_SCORE = 72;
+const MAX_SIGNALS_PER_TICK = 10;
+const MAX_ALERTS_PER_SUB_PER_TICK = 5;
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function truncateText(text, max) {
+  const str = String(text ?? "");
+  if (str.length <= max) return str;
+  return `${str.slice(0, Math.max(0, max - 1))}…`;
+}
+
+async function deriveSubId(apiKey) {
+  return (await sha256Hex(apiKey)).slice(0, 16);
+}
+
+function validateAlertInput(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, status: 400, code: "invalid_payload", message: "Body must be a JSON object." };
+  }
+
+  const discordWebhookUrl =
+    body.discordWebhookUrl === undefined || body.discordWebhookUrl === null
+      ? ""
+      : String(body.discordWebhookUrl).trim();
+  const telegramChatId =
+    body.telegramChatId === undefined || body.telegramChatId === null
+      ? ""
+      : String(body.telegramChatId).trim();
+
+  if (discordWebhookUrl && !DISCORD_WEBHOOK_RE.test(discordWebhookUrl)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_webhook_url",
+      message:
+        "discordWebhookUrl must match https://discord.com/api/webhooks/<id>/<token> (or discordapp.com)."
+    };
+  }
+
+  if (telegramChatId && !TELEGRAM_CHAT_ID_RE.test(telegramChatId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_telegram_chat_id",
+      message: "telegramChatId must be a numeric Telegram chat ID or @channel username."
+    };
+  }
+
+  const enabled = body.enabled === undefined ? true : Boolean(body.enabled);
+  if (!discordWebhookUrl && !telegramChatId) {
+    return {
+      ok: false,
+      status: 400,
+      code: "missing_destination",
+      message: "Provide at least one alert destination: discordWebhookUrl or telegramChatId."
+    };
+  }
+
+  const minScoreRaw = body.minScore === undefined || body.minScore === "" ? 70 : Number(body.minScore);
+  if (!Number.isFinite(minScoreRaw) || minScoreRaw < 0 || minScoreRaw > 100) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_min_score",
+      message: "minScore must be a number between 0 and 100."
+    };
+  }
+
+  const minUsdRaw = body.minUsd === undefined || body.minUsd === "" ? 5000 : Number(body.minUsd);
+  if (!Number.isFinite(minUsdRaw) || minUsdRaw < 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_min_usd",
+      message: "minUsd must be a non-negative number."
+    };
+  }
+
+  const query = body.query === undefined || body.query === null
+    ? ""
+    : String(body.query).trim().slice(0, 100);
+
+  return {
+    ok: true,
+    config: {
+      discordWebhookUrl: discordWebhookUrl || null,
+      telegramChatId: telegramChatId || null,
+      minScore: Math.round(minScoreRaw),
+      minUsd: Math.round(minUsdRaw),
+      query,
+      enabled
+    }
+  };
+}
+
+function matchesAlertSubscription(signal, sub) {
+  if (!sub || sub.enabled === false) return false;
+  const minScore = Number.isFinite(Number(sub.minScore)) ? Number(sub.minScore) : 70;
+  const minUsd = Number.isFinite(Number(sub.minUsd)) ? Number(sub.minUsd) : 5000;
+  if (Number(signal.sharpScore || 0) < minScore) return false;
+  if (Number(signal.notionalUsd || 0) < minUsd) return false;
+  const query = String(sub.query || "").trim().toLowerCase();
+  if (query) {
+    const haystack = `${signal.question || ""} ${signal.outcome || ""} ${signal.slug || ""}`.toLowerCase();
+    if (!haystack.includes(query)) return false;
+  }
+  return true;
+}
+
+function embedColorForScore(score) {
+  const s = Number(score || 0);
+  if (s >= 85) return 0xff5555; // high conviction crimson
+  if (s >= 75) return 0xffb347; // sharp amber
+  return 0xc8ff4d; // sharp acid
+}
+
+function formatWalletsForPro(signal) {
+  if (signal.kind === "cluster" && Array.isArray(signal.wallets) && signal.wallets.length) {
+    const top = signal.wallets
+      .slice(0, 3)
+      .map((w) => `\`${w.address}\` (${formatUsd(w.notionalUsd)})`)
+      .join("\n");
+    const more = signal.wallets.length > 3 ? `\n+${signal.wallets.length - 3} more wallets` : "";
+    return `${signal.walletCount} wallets\n${top}${more}`;
+  }
+  if (signal.wallet) return `\`${signal.wallet}\``;
+  return `${signal.walletCount || 1} wallet(s)`;
+}
+
+export function formatDiscordEmbed(signal, { isTest = false, baseUrl = BASE_URL } = {}) {
+  const kindLabel = signal.kind === "cluster" ? "Whale Cluster" : "Whale Print";
+  const prefix = isTest ? "[TEST] " : "";
+  const liqPct =
+    signal.liquidityRatio != null
+      ? `${(Number(signal.liquidityRatio) * 100).toFixed(1)}%`
+      : "n/a";
+  const marketUrl = signal.slug
+    ? `https://polymarket.com/event/${encodeURIComponent(signal.slug)}`
+    : baseUrl;
+  const flagsText =
+    Array.isArray(signal.flags) && signal.flags.length
+      ? signal.flags.map((f) => `\`${f}\``).join(" · ")
+      : "NONE";
+
+  return {
+    username: "Sharp Whale Radar",
+    embeds: [
+      {
+        title: `${prefix}[Score ${signal.sharpScore}/100] ${kindLabel}`,
+        url: marketUrl,
+        description: `**${truncateText(signal.question || "Polymarket Signal", 220)}**\n[Open Sharp Radar](${baseUrl})`,
+        color: embedColorForScore(signal.sharpScore),
+        fields: [
+          { name: "Side", value: `${signal.side} ${signal.outcome || ""}`.trim(), inline: true },
+          { name: "Notional", value: formatUsd(Number(signal.notionalUsd || 0)), inline: true },
+          { name: "Price", value: Number(signal.price || 0).toFixed(3), inline: true },
+          { name: "Liquidity %", value: liqPct, inline: true },
+          { name: "Wallets", value: formatWalletsForPro(signal), inline: false },
+          { name: "Flags", value: flagsText, inline: false }
+        ],
+        footer: {
+          text: `Sharp v${VERSION} · ${baseUrl} · Read-only analytics, not financial advice`
+        },
+        timestamp: new Date((signal.lastTs || nowSec()) * 1000).toISOString()
+      }
+    ]
+  };
+}
+
+export function formatTelegramHtml(
+  signal,
+  { isTest = false, publicChannel = false, baseUrl = BASE_URL } = {}
+) {
+  const kindLabel = signal.kind === "cluster" ? "WHALE CLUSTER" : "WHALE PRINT";
+  const header = `${isTest ? "[TEST] " : ""}⚡ <b>SHARP ${kindLabel} · Score ${Number(signal.sharpScore || 0)}/100</b>`;
+  const liqPct =
+    signal.liquidityRatio != null
+      ? `${(Number(signal.liquidityRatio) * 100).toFixed(1)}%`
+      : "n/a";
+  const flagsText =
+    Array.isArray(signal.flags) && signal.flags.length ? signal.flags.join(", ") : "NONE";
+
+  let walletLine;
+  if (publicChannel) {
+    const masked = signal.walletMasked || maskWallet(signal.wallet);
+    walletLine =
+      signal.kind === "cluster"
+        ? `👥 <b>Wallets:</b> ${signal.walletCount} wallets (masked on public feed)`
+        : `👛 <b>Wallet:</b> <code>${escapeHtml(masked || "masked")}</code>`;
+  } else if (signal.kind === "cluster" && Array.isArray(signal.wallets) && signal.wallets.length) {
+    const list = signal.wallets
+      .slice(0, 3)
+      .map((w) => `<code>${escapeHtml(w.address)}</code> (${formatUsd(w.notionalUsd)})`)
+      .join(", ");
+    walletLine = `👥 <b>Wallets (${signal.walletCount}):</b> ${list}`;
+  } else {
+    walletLine = `👛 <b>Wallet:</b> <code>${escapeHtml(signal.wallet || "n/a")}</code>`;
+  }
+
+  const lines = [
+    header,
+    `<b>${escapeHtml(truncateText(signal.question || "Polymarket Signal", 220))}</b>`,
+    `📊 <b>${escapeHtml(signal.side)} ${escapeHtml(signal.outcome || "")}</b> · <b>${formatUsd(Number(signal.notionalUsd || 0))}</b> @ <code>${Number(signal.price || 0).toFixed(3)}</code>`,
+    `💧 <b>Liquidity %:</b> ${escapeHtml(liqPct)}`,
+    walletLine,
+    `🏷 <b>Flags:</b> <code>${escapeHtml(flagsText)}</code>`
+  ];
+
+  if (publicChannel) {
+    lines.push("");
+    lines.push(
+      `Instant unmasked alerts + Discord Webhook + API ($5/wk USDC): ${baseUrl}`
+    );
+  } else {
+    lines.push(`🔗 <a href="${escapeHtml(baseUrl)}">Open Sharp Radar</a>`);
+  }
+
+  return lines.join("\n");
+}
+
+async function sendDiscordWebhook(webhookUrl, signal, { isTest = false, baseUrl = BASE_URL } = {}) {
+  if (!DISCORD_WEBHOOK_RE.test(String(webhookUrl || ""))) {
+    return { channel: "discord", delivered: false, httpStatus: null, error: "Invalid Discord webhook URL" };
+  }
+  const payload = formatDiscordEmbed(signal, { isTest, baseUrl });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await globalThis.fetch(webhookUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        detail = (await response.text()).slice(0, 160);
+      } catch {
+        /* ignore */
+      }
+      return {
+        channel: "discord",
+        delivered: false,
+        httpStatus: response.status,
+        error: detail || `Discord HTTP ${response.status}`
+      };
+    }
+    return { channel: "discord", delivered: true, httpStatus: response.status };
+  } catch (error) {
+    return {
+      channel: "discord",
+      delivered: false,
+      httpStatus: null,
+      error: String(error?.message || error).slice(0, 160)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendTelegramMessage(botToken, chatId, html) {
+  if (!botToken) {
+    return {
+      channel: "telegram",
+      delivered: false,
+      httpStatus: null,
+      error: "SHARP_TG_BOT_TOKEN is not configured on this deployment."
+    };
+  }
+  const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await globalThis.fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT
+      },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: html,
+        parse_mode: "HTML",
+        disable_web_page_preview: true
+      }),
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        detail = (await response.text()).slice(0, 160);
+      } catch {
+        /* ignore */
+      }
+      return {
+        channel: "telegram",
+        delivered: false,
+        httpStatus: response.status,
+        error: detail || `Telegram HTTP ${response.status}`
+      };
+    }
+    return { channel: "telegram", delivered: true, httpStatus: response.status };
+  } catch (error) {
+    return {
+      channel: "telegram",
+      delivered: false,
+      httpStatus: null,
+      error: String(error?.message || error).slice(0, 160)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchAlertToSubscriber(sub, signal, env, { isTest = false } = {}) {
+  const baseUrl = env.PUBLIC_BASE_URL || BASE_URL;
+  const results = [];
+  if (sub.discordWebhookUrl) {
+    results.push(await sendDiscordWebhook(sub.discordWebhookUrl, signal, { isTest, baseUrl }));
+  }
+  if (sub.telegramChatId) {
+    const html = formatTelegramHtml(signal, { isTest, publicChannel: false, baseUrl });
+    results.push(await sendTelegramMessage(env.SHARP_TG_BOT_TOKEN, sub.telegramChatId, html));
+  }
+  return results;
+}
+
+async function handleGetProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  const subId = await deriveSubId(auth.key);
+  const raw = await kvGet(env, `${ALERT_SUB_PREFIX}${subId}`);
+  let alert = null;
+  if (raw) {
+    try {
+      alert = JSON.parse(raw);
+    } catch {
+      alert = null;
+    }
+  }
+  return jsonResponse({
+    ok: true,
+    subId,
+    configured: Boolean(alert),
+    storage: storageMode(env),
+    telegramBotAvailable: Boolean(env.SHARP_TG_BOT_TOKEN),
+    expiresAt: new Date(auth.payload.exp * 1000).toISOString(),
+    alert
+  });
+}
+
+async function handleSaveProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return errorResponse(error.status || 400, error.code || "invalid_json", error.message);
+  }
+
+  const validated = validateAlertInput(body);
+  if (!validated.ok) {
+    return errorResponse(validated.status, validated.code, validated.message);
+  }
+
+  const subId = await deriveSubId(auth.key);
+  const now = nowSec();
+  const ttl = Math.max(60, auth.payload.exp - now);
+  const record = {
+    subId,
+    ...validated.config,
+    tier: auth.payload.t,
+    exp: auth.payload.exp,
+    updatedAt: now
+  };
+  await kvPut(env, `${ALERT_SUB_PREFIX}${subId}`, record, { expirationTtl: ttl });
+
+  return jsonResponse({
+    ok: true,
+    subId,
+    configured: true,
+    storage: storageMode(env),
+    telegramBotAvailable: Boolean(env.SHARP_TG_BOT_TOKEN),
+    expiresAt: new Date(auth.payload.exp * 1000).toISOString(),
+    alert: record
+  });
+}
+
+async function handleDeleteProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  const subId = await deriveSubId(auth.key);
+  await kvDelete(env, `${ALERT_SUB_PREFIX}${subId}`);
+  return jsonResponse({
+    ok: true,
+    subId,
+    deleted: true,
+    storage: storageMode(env)
+  });
+}
+
+async function handleTestProAlerts(request, env) {
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+
+  const subId = await deriveSubId(auth.key);
+  const raw = await kvGet(env, `${ALERT_SUB_PREFIX}${subId}`);
+  if (!raw) {
+    return errorResponse(
+      404,
+      "alert_not_configured",
+      "Save a Discord webhook URL or Telegram chat ID via POST /api/pro/alerts before sending a test alert."
+    );
+  }
+
+  let sub;
+  try {
+    sub = JSON.parse(raw);
+  } catch {
+    return errorResponse(500, "corrupt_alert_config", "Stored alert config could not be read.");
+  }
+
+  const now = nowSec();
+  const testSignal = {
+    id: `test:${subId}:${now}`,
+    kind: "cluster",
+    question: "Sharp Test Alert — Will BTC hit $150k before year end?",
+    slug: "",
+    outcome: "Yes",
+    side: "BUY",
+    price: 0.42,
+    notionalUsd: 24500,
+    liquidityUsd: 180000,
+    liquidityRatio: 0.1361,
+    wallet: "0x1111111111111111111111111111111111111111",
+    walletMasked: "0x1111…1111",
+    walletCount: 4,
+    wallets: [
+      { address: "0x1111111111111111111111111111111111111111", notionalUsd: 11200 },
+      { address: "0x2222222222222222222222222222222222222222", notionalUsd: 7800 },
+      { address: "0x3333333333333333333333333333333333333333", notionalUsd: 5500 }
+    ],
+    flags: ["CONVICTION_WHALE", "LIQUIDITY_SHOCK", "WALLET_CLUSTER"],
+    sharpScore: 88,
+    lastTs: now
+  };
+
+  const results = await dispatchAlertToSubscriber(sub, testSignal, env, { isTest: true });
+  const delivered = results.some((r) => r.delivered);
+  const primary = results.find((r) => r.delivered) || results[0] || { httpStatus: null };
+
+  return jsonResponse(
+    {
+      ok: delivered,
+      subId,
+      delivered,
+      httpStatus: primary.httpStatus ?? null,
+      results
+    },
+    delivered ? 200 : 502
+  );
+}
+
+export async function scheduled(event = {}, env = {}, ctx = {}) {
+  const now = nowSec();
+  const baseUrl = env.PUBLIC_BASE_URL || BASE_URL;
+  const summary = {
+    ok: true,
+    now,
+    storage: storageMode(env),
+    signalsScanned: 0,
+    activeSubscribers: 0,
+    expiredSkipped: 0,
+    alertsSent: 0,
+    duplicatesSkipped: 0,
+    publicChannelPosted: false,
+    publicChannelRateLimited: false,
+    errors: []
+  };
+
+  let snapshot;
+  try {
+    snapshot = await loadSnapshot(env);
+  } catch (error) {
+    summary.ok = false;
+    summary.errors.push(`snapshot: ${String(error?.message || error).slice(0, 160)}`);
+    return summary;
+  }
+
+  const signals = Array.isArray(snapshot?.signals) ? snapshot.signals : [];
+  summary.signalsScanned = signals.length;
+
+  // Load Pro subscribers from SHARP_KV (or memory fallback).
+  const subKeys = await kvListKeys(env, ALERT_SUB_PREFIX);
+  const activeSubs = [];
+  for (const key of subKeys) {
+    const raw = await kvGet(env, key);
+    if (!raw) continue;
+    let sub;
+    try {
+      sub = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!Number.isFinite(Number(sub.exp)) || Number(sub.exp) <= now) {
+      summary.expiredSkipped += 1;
+      continue;
+    }
+    if (sub.enabled === false) continue;
+    if (!sub.discordWebhookUrl && !sub.telegramChatId) continue;
+    activeSubs.push(sub);
+  }
+  summary.activeSubscribers = activeSubs.length;
+
+  // Dispatch matching signals to active Pro subscribers with 6h signal dedup.
+  if (activeSubs.length > 0 && signals.length > 0) {
+    const perSubSent = new Map();
+    let signalsProcessed = 0;
+
+    for (const signal of signals) {
+      if (signalsProcessed >= MAX_SIGNALS_PER_TICK) break;
+      const matchingSubs = activeSubs.filter((sub) => {
+        const sentCount = perSubSent.get(sub.subId) || 0;
+        if (sentCount >= MAX_ALERTS_PER_SUB_PER_TICK) return false;
+        return matchesAlertSubscription(signal, sub);
+      });
+      if (!matchingSubs.length) continue;
+
+      const seenKey = `${ALERT_SEEN_PREFIX}${signal.id}`;
+      const alreadySeen = await kvGet(env, seenKey);
+      if (alreadySeen) {
+        summary.duplicatesSkipped += 1;
+        continue;
+      }
+
+      let sentForSignal = 0;
+      for (const sub of matchingSubs) {
+        const results = await dispatchAlertToSubscriber(sub, signal, env, { isTest: false });
+        for (const res of results) {
+          if (res.delivered) {
+            sentForSignal += 1;
+            summary.alertsSent += 1;
+            perSubSent.set(sub.subId, (perSubSent.get(sub.subId) || 0) + 1);
+          } else if (res.error) {
+            summary.errors.push(`${sub.subId}:${res.channel}: ${res.error}`);
+          }
+        }
+      }
+
+      if (sentForSignal > 0) {
+        await kvPut(env, seenKey, String(now), { expirationTtl: SEEN_TTL_SECONDS });
+        signalsProcessed += 1;
+      }
+    }
+  }
+
+  // Free Public Telegram Alpha Funnel Channel (max 1 post per 60 min, sharpScore >= 72).
+  if (env.PUBLIC_TG_CHANNEL_ID && env.SHARP_TG_BOT_TOKEN && signals.length > 0) {
+    const lastTsRaw = await kvGet(env, PUBLIC_CHANNEL_LAST_TS_KEY);
+    const lastTs = lastTsRaw ? Number(lastTsRaw) : 0;
+    if (lastTs && now - lastTs < PUBLIC_CHANNEL_COOLDOWN_SECONDS) {
+      summary.publicChannelRateLimited = true;
+    } else {
+      for (const signal of signals) {
+        if (Number(signal.sharpScore || 0) < PUBLIC_CHANNEL_MIN_SCORE) continue;
+        const pubSeenKey = `${PUBLIC_SEEN_PREFIX}${signal.id}`;
+        if (await kvGet(env, pubSeenKey)) continue;
+        const html = formatTelegramHtml(signal, {
+          isTest: false,
+          publicChannel: true,
+          baseUrl
+        });
+        const res = await sendTelegramMessage(
+          env.SHARP_TG_BOT_TOKEN,
+          env.PUBLIC_TG_CHANNEL_ID,
+          html
+        );
+        if (res.delivered) {
+          summary.publicChannelPosted = true;
+          await kvPut(env, PUBLIC_CHANNEL_LAST_TS_KEY, String(now), {
+            expirationTtl: 24 * 3600
+          });
+          await kvPut(env, pubSeenKey, String(now), {
+            expirationTtl: SEEN_TTL_SECONDS
+          });
+        } else if (res.error) {
+          summary.errors.push(`public_channel: ${res.error}`);
+        }
+        break;
+      }
+    }
+  }
+
+  return summary;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1736,6 +2531,66 @@ const OPENAPI = {
         }
       }
     },
+    "/api/pro/alerts": {
+      get: {
+        summary: "Get current Pro push alert subscription",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Current alert config" },
+          "401": { description: "Missing, expired, or invalid key" }
+        }
+      },
+      post: {
+        summary: "Create or update Pro Discord Webhook / Telegram push alert subscription",
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  discordWebhookUrl: {
+                    type: "string",
+                    pattern: "^https://(discord\\.com|discordapp\\.com)/api/webhooks/\\d+/[A-Za-z0-9_-]+$"
+                  },
+                  telegramChatId: { type: "string" },
+                  minScore: { type: "number", minimum: 0, maximum: 100, default: 70 },
+                  minUsd: { type: "number", minimum: 0, default: 5000 },
+                  query: { type: "string", default: "" },
+                  enabled: { type: "boolean", default: true }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": { description: "Saved alert subscription" },
+          "400": { description: "Invalid webhook URL, chat ID, or thresholds" },
+          "401": { description: "Missing, expired, or invalid key" }
+        }
+      },
+      delete: {
+        summary: "Delete Pro push alert subscription",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Subscription removed" },
+          "401": { description: "Missing, expired, or invalid key" }
+        }
+      }
+    },
+    "/api/pro/alerts/test": {
+      post: {
+        summary: "Send a real formatted test alert to the registered Discord/Telegram destination",
+        security: [{ bearerAuth: [] }],
+        responses: {
+          "200": { description: "Test alert delivered" },
+          "401": { description: "Missing, expired, or invalid key" },
+          "404": { description: "No alert subscription configured" },
+          "502": { description: "Upstream webhook/Telegram delivery failed" }
+        }
+      }
+    },
     "/api/activate": {
       post: {
         summary: "Verify an on-chain USDC payment and issue a Pro key",
@@ -1829,7 +2684,9 @@ const LLMS_TXT = [
   `- GET ${BASE_URL}/api/health — service status`,
   `- GET ${BASE_URL}/api/signals — free top-8 headline feed (wallets masked)`,
   `- GET ${BASE_URL}/api/pro/signals — Pro feed, up to 50 signals, full wallets, filters, CSV`,
-  `- POST ${BASE_URL}/api/activate — verify a Base or Solana USDC transfer and return a signed key`,
+  `- GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro real-time Discord Webhook & Telegram push alerts (*/2 * * * * cron)`,
+  `- POST ${BASE_URL}/api/pro/alerts/test — send a live formatted test alert to registered destination`,
+  `- POST ${BASE_URL}/api/activate — verify a Base or Solana USDC transfer and return a signed key (idempotent KV replay protection)`,
   `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (get_sharp_signals, get_pro_signals)`,
   `- GET ${BASE_URL}/openapi.json — OpenAPI 3.1`,
   "",
@@ -1890,7 +2747,7 @@ const SERVER_JSON = {
   $schema: "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   name: "io.github.adityawirawan002/sharp",
   description:
-    "Prediction-market sharp-move and whale-cluster intelligence API and MCP server. Public Polymarket data, free headline tier, on-chain USDC Pro passes.",
+    "Polymarket whale & cluster radar API, MCP, and Discord/Telegram push alerts (Base/Solana USDC).",
   version: VERSION,
   websiteUrl: BASE_URL,
   remotes: [{ type: "streamable-http", url: `${BASE_URL}/mcp` }]
@@ -1932,6 +2789,8 @@ export async function fetch(request, env = {}, ctx = {}) {
           health: "/api/health",
           freeSignals: "/api/signals",
           proSignals: "/api/pro/signals",
+          proAlerts: "/api/pro/alerts",
+          proAlertsTest: "POST /api/pro/alerts/test",
           activate: "POST /api/activate",
           mcp: "POST /mcp",
           openapi: "/openapi.json",
@@ -1941,13 +2800,21 @@ export async function fetch(request, env = {}, ctx = {}) {
     }
 
     if (path === "/api/health" || path === "/health") {
+      const kvBound = isKvBound(env);
       return jsonResponse({
         ok: true,
         service: SERVICE,
         version: VERSION,
         now: new Date().toISOString(),
         signingSecret: Boolean(env.SIGNING_SECRET),
-        replayProtection: Boolean(env.SHARP_KV),
+        replayProtection: kvBound,
+        storage: storageMode(env),
+        alerts: {
+          enabled: true,
+          cron: "*/2 * * * *",
+          telegramConfigured: Boolean(env.SHARP_TG_BOT_TOKEN),
+          publicChannelConfigured: Boolean(env.SHARP_TG_BOT_TOKEN && env.PUBLIC_TG_CHANNEL_ID)
+        },
         snapshotTtlSeconds: Number(env.SNAPSHOT_TTL_SECONDS || 25),
         upstreams: {
           trades: TRADES_URL,
@@ -1973,6 +2840,20 @@ export async function fetch(request, env = {}, ctx = {}) {
         return errorResponse(405, "method_not_allowed", "Use GET for signals.");
       }
       return handleSignals(request, env, { pro: true });
+    }
+
+    if (path === "/api/pro/alerts") {
+      if (request.method === "GET") return handleGetProAlerts(request, env);
+      if (request.method === "POST") return handleSaveProAlerts(request, env);
+      if (request.method === "DELETE") return handleDeleteProAlerts(request, env);
+      return errorResponse(405, "method_not_allowed", "Use GET, POST, or DELETE for alerts.");
+    }
+
+    if (path === "/api/pro/alerts/test") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST to send a test alert.");
+      }
+      return handleTestProAlerts(request, env);
     }
 
     if (path === "/api/activate") {
@@ -2025,5 +2906,6 @@ export async function fetch(request, env = {}, ctx = {}) {
 }
 
 export const exportsFetch = true;
+export const exportsScheduled = true;
 
-export default { fetch };
+export default { fetch, scheduled };

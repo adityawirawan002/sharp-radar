@@ -14,11 +14,20 @@ PUBLIC_BASE_URL = "https://sharp.monis.dpdns.org"
 TRADE_PAGES = "3"
 MARKET_PAGES = "1"
 SNAPSHOT_TTL_SECONDS = "25"
+# Optional public Telegram alpha funnel channel (posts <=1 top >=72 score alert / 60m):
+# PUBLIC_TG_CHANNEL_ID = "@your_channel"
+
+[triggers]
+crons = ["*/2 * * * *"]
 
 # SIGNING_SECRET is a Worker secret, never a var:
 #   npx wrangler secret put SIGNING_SECRET
 #
-# Optional replay protection (recommended once traffic starts):
+# Optional Telegram bot token for Pro Telegram alerts + Public Alpha Funnel:
+#   npx wrangler secret put SHARP_TG_BOT_TOKEN
+#
+# Recommended KV namespace for Pro push alerts, 6h dedup, public channel
+# rate-limiting, and idempotent /api/activate replay protection:
 #   npx wrangler kv namespace create SHARP_KV
 # then uncomment and paste the returned id:
 #
