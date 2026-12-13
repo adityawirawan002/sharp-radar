@@ -1,0 +1,13 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.adityawirawan002/sharp",
+  "description": "Prediction-market sharp-move and whale-cluster intelligence API and MCP server. Public Polymarket data, free headline tier, on-chain USDC Pro passes.",
+  "version": "1.0.0",
+  "websiteUrl": "https://sharp.monis.dpdns.org",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://sharp.monis.dpdns.org/mcp"
+    }
+  ]
+}

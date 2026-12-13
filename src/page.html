@@ -1,0 +1,998 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sharp — Prediction Market Whale Radar</title>
+  <meta name="description" content="Real-time Polymarket whale trades, wallet convergence clusters, and conviction flags. Public read-only prediction-market intelligence. Free headline feed; $5 / $15 USDC Pro passes.">
+  <meta name="theme-color" content="#08090a">
+  <meta property="og:title" content="Sharp — Prediction Market Whale Radar">
+  <meta property="og:description" content="Follow the money before the crowd. Live whale trades and wallet clusters across Polymarket.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sharp.monis.dpdns.org/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <style>
+    :root{
+      --bg:#08090a;
+      --panel:#0e0f11;
+      --panel-2:#121316;
+      --line:#24262b;
+      --line-soft:rgba(255,255,255,.07);
+      --text:#ece9df;
+      --muted:#999ca2;
+      --muted-2:#6f737a;
+      --acid:#c8ff4d;
+      --amber:#ffb347;
+      --red:#ff6b6b;
+      --serif:"Iowan Old Style","Palatino Linotype","Book Antiqua",Palatino,Georgia,serif;
+      --mono:"SFMono-Regular",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+      --sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    }
+    *{box-sizing:border-box}
+    [hidden]{display:none!important}
+    html{scroll-behavior:smooth}
+    body{
+      margin:0;
+      min-height:100vh;
+      color:var(--text);
+      background:
+        radial-gradient(1100px 560px at 8% -12%,rgba(200,255,77,.10),transparent 62%),
+        radial-gradient(900px 520px at 96% -4%,rgba(255,179,71,.075),transparent 58%),
+        var(--bg);
+      font-family:var(--sans);
+      -webkit-font-smoothing:antialiased;
+      text-rendering:optimizeLegibility;
+    }
+    body::before{
+      content:"";
+      position:fixed;
+      inset:0;
+      pointer-events:none;
+      z-index:0;
+      opacity:.035;
+      background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.7'/%3E%3C/svg%3E");
+    }
+    a{color:inherit}
+    button,input{font:inherit}
+    button{cursor:pointer}
+    ::selection{background:var(--acid);color:#08090a}
+    .wrap{max-width:1240px;margin:0 auto;padding:0 28px}
+
+    /* top bar */
+    .topbar{
+      position:sticky;top:0;z-index:50;
+      display:flex;align-items:center;justify-content:space-between;gap:18px;
+      padding:15px 28px;
+      border-bottom:1px solid var(--line-soft);
+      background:rgba(8,9,10,.78);
+      backdrop-filter:blur(16px);
+    }
+    .brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-family:var(--mono);font-size:12px;letter-spacing:.22em;font-weight:700}
+    .brand-mark{
+      width:29px;height:29px;border-radius:8px;background:var(--acid);color:#08090a;
+      display:grid;place-items:center;font-family:var(--serif);font-size:18px;font-weight:800;letter-spacing:0;
+      box-shadow:0 0 28px rgba(200,255,77,.22);
+    }
+    .nav{display:flex;align-items:center;gap:26px;font-family:var(--mono);font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted)}
+    .nav a{text-decoration:none;transition:color .18s}
+    .nav a:hover{color:var(--acid)}
+    .top-right{display:flex;align-items:center;gap:10px}
+    .live-pill{
+      display:flex;align-items:center;gap:8px;padding:7px 11px;border-radius:999px;
+      border:1px solid rgba(200,255,77,.24);background:rgba(200,255,77,.06);
+      color:var(--acid);font-family:var(--mono);font-size:9px;letter-spacing:.15em;
+    }
+    .dot{width:6px;height:6px;border-radius:50%;background:var(--acid);animation:pulse 2.2s infinite}
+    @keyframes pulse{
+      0%{box-shadow:0 0 0 0 rgba(200,255,77,.45)}
+      70%{box-shadow:0 0 0 7px rgba(200,255,77,0)}
+      100%{box-shadow:0 0 0 0 rgba(200,255,77,0)}
+    }
+    .pro-chip{display:none;padding:6px 9px;border-radius:999px;background:var(--acid);color:#08090a;font-family:var(--mono);font-size:9px;font-weight:800;letter-spacing:.12em}
+    .pro-chip.on{display:inline-flex}
+
+    /* hero */
+    .hero{padding:88px 0 38px;position:relative;z-index:1}
+    .eyebrow{font-family:var(--mono);font-size:10px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted);margin-bottom:24px}
+    h1{
+      font-family:var(--serif);font-weight:400;
+      font-size:clamp(48px,7.4vw,92px);
+      line-height:.96;letter-spacing:-.048em;margin:0;max-width:930px;
+    }
+    h1 em{font-style:italic;color:var(--acid)}
+    .lede{max-width:590px;margin:27px 0 0;color:#b8b5ab;font-size:16px;line-height:1.68}
+    .lede strong{color:var(--text);font-weight:600}
+    .hero-actions{display:flex;flex-wrap:wrap;gap:11px;margin-top:31px}
+    .btn{
+      display:inline-flex;align-items:center;justify-content:center;gap:8px;
+      min-height:44px;padding:0 18px;border-radius:10px;
+      text-decoration:none;font-family:var(--mono);font-size:11px;letter-spacing:.08em;
+      transition:transform .18s,border-color .18s,background .18s,color .18s;
+    }
+    .btn:hover{transform:translateY(-1px)}
+    .btn.primary{background:var(--acid);border:1px solid var(--acid);color:#08090a;font-weight:800}
+    .btn.ghost{background:rgba(255,255,255,.02);border:1px solid var(--line);color:var(--text)}
+    .btn.ghost:hover{border-color:#3b3e44}
+    .btn:disabled{opacity:.55;cursor:wait;transform:none}
+
+    /* stats ticker */
+    .ticker{position:relative;z-index:1}
+    .ticker-inner{
+      display:grid;grid-template-columns:repeat(4,1fr);
+      border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+    }
+    .tick{padding:17px 19px;border-right:1px solid var(--line)}
+    .tick:last-child{border-right:0}
+    .tick b{display:block;font-family:var(--serif);font-size:28px;font-weight:400;line-height:1.1}
+    .tick span{display:block;margin-top:5px;font-family:var(--mono);font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+
+    /* layout */
+    .layout{
+      position:relative;z-index:1;
+      display:grid;grid-template-columns:minmax(0,1fr) 352px;gap:28px;
+      align-items:start;margin:36px auto 86px;
+    }
+    .feed-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:17px}
+    .feed-head h2{font-family:var(--serif);font-size:31px;font-weight:400;letter-spacing:-.02em;margin:0}
+    .feed-head p{margin:6px 0 0;font-family:var(--mono);font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+    .feed-controls{display:flex;align-items:center;gap:10px}
+    .status{font-family:var(--mono);font-size:9px;letter-spacing:.08em;color:var(--muted);white-space:nowrap}
+    .icon-btn{
+      width:36px;height:36px;border-radius:9px;border:1px solid var(--line);
+      background:rgba(255,255,255,.02);color:var(--muted);font-size:16px;line-height:1;
+    }
+    .icon-btn:hover{color:var(--acid);border-color:rgba(200,255,77,.3)}
+
+    /* pro filters */
+    .pro-filters{
+      display:grid;grid-template-columns:1fr 1fr 1.6fr auto;gap:9px;
+      padding:13px;margin-bottom:14px;border:1px solid rgba(200,255,77,.16);
+      border-radius:13px;background:rgba(200,255,77,.035);
+    }
+    .pro-filters label{display:block;font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+    .pro-filters input{
+      width:100%;height:35px;border-radius:8px;border:1px solid var(--line);
+      background:#08090a;color:var(--text);padding:0 9px;font-family:var(--mono);font-size:11px;outline:none;
+    }
+    .pro-filters input:focus{border-color:rgba(200,255,77,.45)}
+    .pro-filters .btn{min-height:35px;align-self:end;padding:0 12px}
+
+    /* signal cards */
+    .signals{display:flex;flex-direction:column;gap:11px}
+    .signal{
+      position:relative;display:grid;grid-template-columns:42px minmax(0,1fr) 94px;gap:17px;
+      padding:21px 21px 19px;border:1px solid var(--line);border-radius:15px;
+      background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,.006));
+      transition:border-color .18s,transform .18s,background .18s;
+      overflow:hidden;
+    }
+    .signal:hover{border-color:#3a3d43;transform:translateY(-1px);background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.008))}
+    .signal.cluster{border-color:rgba(200,255,77,.22)}
+    .signal.cluster::before{content:"";position:absolute;left:0;top:18px;bottom:18px;width:2px;background:var(--acid);border-radius:2px}
+    .rank{font-family:var(--mono);font-size:11px;color:var(--muted-2);padding-top:3px}
+    .signal-main{min-width:0}
+    .signal h3{
+      margin:0;font-family:var(--serif);font-size:19px;font-weight:400;line-height:1.3;
+      letter-spacing:-.01em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+    }
+    .market-sub{margin-top:6px;font-family:var(--mono);font-size:9px;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+    .meta-row{display:flex;align-items:center;flex-wrap:wrap;gap:7px 13px;margin-top:12px;font-family:var(--mono);font-size:10px;color:#a7aaaf}
+    .pill{
+      display:inline-flex;align-items:center;justify-content:center;
+      min-width:42px;padding:3px 7px;border-radius:5px;border:1px solid var(--line);
+      font-family:var(--mono);font-size:9px;font-weight:700;letter-spacing:.1em;
+    }
+    .pill.buy{color:var(--acid);border-color:rgba(200,255,77,.3);background:rgba(200,255,77,.07)}
+    .pill.sell{color:var(--red);border-color:rgba(255,107,107,.3);background:rgba(255,107,107,.07)}
+    .notional{color:var(--text);font-weight:700}
+    .flags{display:flex;flex-wrap:wrap;gap:5px;margin-top:11px}
+    .flag{
+      padding:3px 7px;border-radius:999px;border:1px solid #2b2e34;
+      font-family:var(--mono);font-size:8px;letter-spacing:.06em;color:#aeb1b6;
+    }
+    .flag.hot{color:var(--amber);border-color:rgba(255,179,71,.34);background:rgba(255,179,71,.06)}
+    .flag.cluster{color:var(--acid);border-color:rgba(200,255,77,.3);background:rgba(200,255,77,.05)}
+    .wallet-list{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
+    .wallet{
+      padding:4px 7px;border-radius:6px;background:#0a0b0d;border:1px solid #202227;
+      font-family:var(--mono);font-size:9px;color:#9da0a6;
+    }
+    .wallet b{color:#d9d6cc;font-weight:500}
+    .wallet-line{margin-top:10px;font-family:var(--mono);font-size:9px;color:var(--muted-2)}
+    .wallet-line a{color:#8d9197;text-decoration:none;border-bottom:1px dotted #4a4d53}
+    .wallet-line a:hover{color:var(--acid)}
+    .score{text-align:right;padding-top:2px}
+    .score b{font-family:var(--serif);font-size:43px;font-weight:400;line-height:1;letter-spacing:-.04em}
+    .score span{font-family:var(--mono);font-size:9px;color:var(--muted-2)}
+    .score-bar{height:3px;border-radius:2px;background:#202227;overflow:hidden;margin-top:8px}
+    .score-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--amber),var(--acid))}
+    .score small{display:block;margin-top:6px;font-family:var(--mono);font-size:7px;letter-spacing:.16em;color:var(--muted-2)}
+
+    .empty{
+      border:1px dashed #2a2c31;border-radius:15px;padding:58px 24px;text-align:center;color:var(--muted);
+    }
+    .empty strong{display:block;color:var(--text);font-family:var(--serif);font-size:24px;font-weight:400;margin-bottom:8px}
+    .empty p{margin:0 0 18px;font-size:13px}
+
+    /* sidebar */
+    .side{display:flex;flex-direction:column;gap:17px}
+    .panel{
+      border:1px solid var(--line);border-radius:17px;padding:21px;
+      background:linear-gradient(180deg,rgba(255,255,255,.026),rgba(255,255,255,.006));
+    }
+    .panel h3{font-family:var(--serif);font-size:23px;font-weight:400;margin:0 0 7px;letter-spacing:-.01em}
+    .panel p{margin:0;color:var(--muted);font-size:12px;line-height:1.6}
+    .pro-panel{
+      border-color:rgba(200,255,77,.2);
+      background:
+        radial-gradient(300px 180px at 100% 0%,rgba(200,255,77,.09),transparent 70%),
+        linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.006));
+    }
+    .pro-panel h3{font-size:27px}
+    .plan-list{display:flex;flex-direction:column;gap:8px;margin-top:16px}
+    .plan{
+      display:flex;align-items:center;justify-content:space-between;gap:10px;
+      padding:12px 13px;border:1px solid var(--line);border-radius:11px;background:#0a0b0d;
+    }
+    .plan.featured{border-color:rgba(200,255,77,.3);background:rgba(200,255,77,.035)}
+    .plan .price{font-family:var(--serif);font-size:27px;line-height:1}
+    .plan .price small{font-family:var(--mono);font-size:8px;color:var(--muted);letter-spacing:.08em}
+    .plan .name{font-family:var(--mono);font-size:9px;letter-spacing:.11em;text-transform:uppercase;color:#c6c3b9}
+    .plan .tag{font-family:var(--mono);font-size:8px;color:var(--acid);letter-spacing:.08em}
+    .panel .btn{width:100%;margin-top:13px}
+    .micro{font-family:var(--mono);font-size:8px;letter-spacing:.08em;color:var(--muted-2);margin-top:11px;line-height:1.6}
+    .steps{display:flex;flex-direction:column;gap:13px;margin-top:15px}
+    .step{display:flex;gap:10px}
+    .step-num{flex:0 0 21px;height:21px;border-radius:50%;border:1px solid #33363c;display:grid;place-items:center;font-family:var(--mono);font-size:9px;color:var(--acid)}
+    .step b{display:block;font-family:var(--mono);font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:#d4d1c8;margin-bottom:3px}
+    .step span{font-size:11px;color:var(--muted);line-height:1.5}
+    .source-list{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+    .source{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:9px;color:var(--muted)}
+    .source b{color:#c8c5bb;font-weight:500}
+    .fine{font-size:10px;line-height:1.6;color:var(--muted-2);margin-top:12px}
+
+    /* modal */
+    .modal-backdrop{
+      position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:20px;
+      background:rgba(0,0,0,.74);backdrop-filter:blur(9px);
+    }
+    .modal-backdrop[hidden]{display:none}
+    .modal{
+      width:min(640px,100%);max-height:92vh;overflow:auto;
+      background:#0c0d0f;border:1px solid #2b2e34;border-radius:22px;padding:26px;
+      box-shadow:0 32px 120px rgba(0,0,0,.65);
+    }
+    .modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+    .modal h2{font-family:var(--serif);font-size:35px;font-weight:400;letter-spacing:-.02em;margin:0 0 7px}
+    .modal .sub{color:var(--muted);font-size:12px;line-height:1.6;margin:0;max-width:440px}
+    .close{
+      flex:0 0 34px;width:34px;height:34px;border-radius:50%;border:1px solid var(--line);
+      background:transparent;color:var(--muted);font-size:17px;line-height:1;
+    }
+    .close:hover{color:var(--text);border-color:#3a3d43}
+    .modal-plans{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:21px}
+    .modal-plan{
+      text-align:left;padding:14px;border-radius:12px;border:1px solid var(--line);
+      background:#0a0b0d;color:var(--text);
+    }
+    .modal-plan.selected{border-color:rgba(200,255,77,.45);background:rgba(200,255,77,.045)}
+    .modal-plan .price{font-family:var(--serif);font-size:30px;line-height:1}
+    .modal-plan .price small{font-family:var(--mono);font-size:8px;color:var(--muted)}
+    .modal-plan .name{display:block;margin-top:6px;font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:#d2cfc6}
+    .modal-plan .blurb{display:block;margin-top:4px;font-size:10px;color:var(--muted)}
+    .chain-toggle{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:18px;padding:4px;border:1px solid var(--line);border-radius:11px;background:#08090a}
+    .chain-toggle button{
+      min-height:35px;border:0;border-radius:8px;background:transparent;color:var(--muted);
+      font-family:var(--mono);font-size:10px;letter-spacing:.08em;
+    }
+    .chain-toggle button.active{background:var(--acid);color:#08090a;font-weight:800}
+    .pay-box{margin-top:13px;padding:13px;border:1px solid var(--line);border-radius:11px;background:#08090a}
+    .pay-box .label{font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+    .pay-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .pay-address{font-family:var(--mono);font-size:10px;color:#d8d5cc;word-break:break-all;line-height:1.5}
+    .copy-btn{
+      flex:0 0 auto;padding:6px 9px;border-radius:7px;border:1px solid #2c2f35;
+      background:transparent;color:var(--muted);font-family:var(--mono);font-size:8px;letter-spacing:.08em;
+    }
+    .copy-btn:hover{color:var(--acid);border-color:rgba(200,255,77,.3)}
+    .tx-label{display:block;margin:16px 0 6px;font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+    .tx-input{
+      width:100%;height:43px;border-radius:9px;border:1px solid var(--line);
+      background:#08090a;color:var(--text);padding:0 12px;font-family:var(--mono);font-size:11px;outline:none;
+    }
+    .tx-input:focus{border-color:rgba(200,255,77,.45)}
+    .activate-error{min-height:18px;margin-top:9px;font-size:11px;color:var(--red)}
+    .activate-result{margin-top:15px;padding:14px;border:1px solid rgba(200,255,77,.28);border-radius:12px;background:rgba(200,255,77,.045)}
+    .activate-result[hidden]{display:none}
+    .key-box{
+      margin-top:8px;padding:11px;border:1px solid #24272c;border-radius:8px;background:#08090a;
+      font-family:var(--mono);font-size:10px;line-height:1.55;word-break:break-all;color:#d9d6cc;
+    }
+    .result-actions{display:flex;gap:8px;margin-top:10px}
+    .result-actions .btn{flex:1;min-height:36px;padding:0 10px;font-size:9px}
+    .modal-note{margin-top:13px;font-size:10px;line-height:1.6;color:var(--muted-2)}
+    .modal-note strong{color:#c9c6bd;font-weight:500}
+
+    /* footer */
+    footer{position:relative;z-index:1;border-top:1px solid var(--line);padding:30px 0 44px}
+    .footer-inner{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;flex-wrap:wrap}
+    .footer-brand{font-family:var(--mono);font-size:10px;letter-spacing:.18em;color:var(--muted)}
+    .footer-links{display:flex;gap:18px;flex-wrap:wrap;font-family:var(--mono);font-size:9px;letter-spacing:.08em;color:var(--muted-2)}
+    .footer-links a{text-decoration:none}
+    .footer-links a:hover{color:var(--acid)}
+    .footer-note{max-width:520px;font-size:10px;line-height:1.65;color:var(--muted-2);margin-top:12px}
+    .toast{
+      position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:200;
+      padding:10px 14px;border-radius:9px;background:var(--acid);color:#08090a;
+      font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.06em;
+      opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;
+    }
+    .toast.show{opacity:1;transform:translate(-50%,0)}
+
+    @media(max-width:1040px){
+      .layout{grid-template-columns:1fr}
+      .side{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+      .side .panel{margin:0}
+    }
+    @media(max-width:720px){
+      .topbar{padding:13px 18px}
+      .nav{display:none}
+      .wrap{padding:0 18px}
+      .hero{padding:58px 0 26px}
+      h1{font-size:clamp(44px,13vw,66px)}
+      .lede{font-size:14px}
+      .ticker-inner{grid-template-columns:1fr 1fr}
+      .tick:nth-child(2){border-right:0}
+      .tick:nth-child(-n+2){border-bottom:1px solid var(--line)}
+      .layout{margin-top:26px;margin-bottom:60px}
+      .feed-head{align-items:flex-start;flex-direction:column;gap:10px}
+      .signal{grid-template-columns:28px minmax(0,1fr);gap:11px;padding:17px 15px}
+      .score{grid-column:2;display:flex;align-items:baseline;gap:7px;text-align:left;padding-top:4px}
+      .score b{font-size:31px}
+      .score-bar{flex:1;margin:0 0 0 4px;align-self:center}
+      .score small{display:none}
+      .side{grid-template-columns:1fr}
+      .pro-filters{grid-template-columns:1fr 1fr}
+      .pro-filters .wide{grid-column:1/-1}
+      .modal{padding:20px;border-radius:18px}
+      .modal-plans{grid-template-columns:1fr}
+      .footer-inner{flex-direction:column}
+    }
+    @media(prefers-reduced-motion:reduce){
+      *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Sharp home">
+      <span class="brand-mark">S</span>
+      <span>SHARP</span>
+    </a>
+    <nav class="nav" aria-label="Main navigation">
+      <a href="#feed">Live feed</a>
+      <a href="#pricing">Pricing</a>
+      <a href="/openapi.json">API</a>
+      <a href="/llms.txt">LLMs</a>
+    </nav>
+    <div class="top-right">
+      <span class="pro-chip" id="pro-chip">PRO</span>
+      <span class="live-pill"><span class="dot"></span> LIVE</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <div class="eyebrow">Prediction-market intelligence / Polymarket public data</div>
+      <h1>Follow the money<br><em>before the crowd.</em></h1>
+      <p class="lede">
+        Sharp scans live Polymarket trades and surfaces <strong>whale prints</strong>,
+        <strong>multi-wallet convergence</strong>, liquidity shocks, longshot snipes, and
+        near-expiry sweeps — ranked by a deterministic 0–100 sharpScore.
+      </p>
+      <div class="hero-actions">
+        <a class="btn primary" href="#feed">See live signals</a>
+        <button class="btn ghost" data-action="open-pro">Unlock Pro — from $5</button>
+      </div>
+    </section>
+
+    <section class="ticker wrap" aria-label="Live scan statistics">
+      <div class="ticker-inner">
+        <div class="tick"><b id="stat-trades">—</b><span>Trades scanned</span></div>
+        <div class="tick"><b id="stat-whales">—</b><span>Whale prints ≥ $2.5K</span></div>
+        <div class="tick"><b id="stat-clusters">—</b><span>Wallet clusters</span></div>
+        <div class="tick"><b id="stat-window">—</b><span>Rolling window</span></div>
+      </div>
+    </section>
+
+    <div class="layout wrap">
+      <section class="feed" id="feed" aria-labelledby="feed-title">
+        <div class="feed-head">
+          <div>
+            <h2 id="feed-title">Sharp feed</h2>
+            <p id="feed-sub">Top headline signals · wallets masked on free tier</p>
+          </div>
+          <div class="feed-controls">
+            <span class="status" id="status">Connecting…</span>
+            <button class="icon-btn" data-action="refresh" title="Refresh feed" aria-label="Refresh feed">↻</button>
+          </div>
+        </div>
+
+        <div class="pro-filters" id="pro-filters" hidden>
+          <div>
+            <label for="min-usd">Min USD</label>
+            <input id="min-usd" type="number" min="0" step="100" placeholder="0">
+          </div>
+          <div>
+            <label for="min-score">Min score</label>
+            <input id="min-score" type="number" min="0" max="100" step="1" placeholder="0">
+          </div>
+          <div class="wide">
+            <label for="query">Market search</label>
+            <input id="query" type="search" placeholder="bitcoin, election, CS2…">
+          </div>
+          <button class="btn ghost" data-action="download-csv">CSV</button>
+        </div>
+
+        <div class="signals" id="signals" aria-live="polite">
+          <div class="empty">
+            <strong>Scanning the order flow.</strong>
+            <p>Live whale and cluster signals are loading from Polymarket.</p>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="panel pro-panel" id="pricing">
+          <h3>Pro desk</h3>
+          <p>Full wallets, cluster breakdowns, 50 signals, filters, and CSV. Paid on-chain in USDC. No account. No KYC. No Stripe.</p>
+          <div class="plan-list">
+            <div class="plan">
+              <div>
+                <div class="name">7-day pass</div>
+                <div class="micro">One week of full access</div>
+              </div>
+              <div class="price">$5</div>
+            </div>
+            <div class="plan featured">
+              <div>
+                <div class="name">Pro 30</div>
+                <div class="micro">A full month · best value</div>
+              </div>
+              <div class="price">$15</div>
+            </div>
+          </div>
+          <button class="btn primary" data-action="open-pro">Activate with USDC</button>
+          <button class="btn ghost" data-action="signout" id="signout-btn" hidden style="margin-top:8px">Sign out / switch key</button>
+          <div class="micro">Base or Solana USDC · instant self-verifying key</div>
+        </section>
+
+        <section class="panel">
+          <h3>How it works</h3>
+          <div class="steps">
+            <div class="step">
+              <span class="step-num">1</span>
+              <div><b>Send USDC</b><span>Send $5 or $15 USDC to the Sharp address on Base or Solana.</span></div>
+            </div>
+            <div class="step">
+              <span class="step-num">2</span>
+              <div><b>Paste the tx hash</b><span>The Worker verifies the real transfer receipt directly from public RPC.</span></div>
+            </div>
+            <div class="step">
+              <span class="step-num">3</span>
+              <div><b>Get your key</b><span>Receive an HMAC-signed bearer key. Valid for 7 or 30 days.</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h3>Data & disclosure</h3>
+          <div class="source-list">
+            <div class="source"><span>Trade tape</span><b>data-api.polymarket.com</b></div>
+            <div class="source"><span>Market context</span><b>gamma-api.polymarket.com</b></div>
+            <div class="source"><span>Base settlement</span><b>USDC · ERC-20</b></div>
+            <div class="source"><span>Solana settlement</span><b>USDC · SPL</b></div>
+          </div>
+          <p class="fine">Public read-only analytics only. No trading, custody, execution, or financial advice. Signals are probabilistic, not recommendations.</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <div>
+        <div class="footer-brand">SHARP / MONIS.DPDNS.ORG</div>
+        <div class="footer-note">Prediction-market sharp-move and whale-cluster intelligence. Built on 100% public Polymarket data. Not affiliated with Polymarket.</div>
+      </div>
+      <div class="footer-links">
+        <a href="/api/health">Health</a>
+        <a href="/openapi.json">OpenAPI</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/server.json">MCP server.json</a>
+        <a href="/sitemap.xml">Sitemap</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="modal-backdrop" id="modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-title">Activate Pro</h2>
+          <p class="sub">Send USDC on Base or Solana, then paste the transfer hash. The Worker verifies the on-chain receipt and issues a signed key instantly.</p>
+        </div>
+        <button class="close" data-action="close-modal" aria-label="Close">×</button>
+      </div>
+
+      <div class="modal-plans" id="modal-plans">
+        <button class="modal-plan" data-plan="pass7" type="button">
+          <div class="price">$5 <small>USDC</small></div>
+          <span class="name">7-day pass</span>
+          <span class="blurb">One week of full access.</span>
+        </button>
+        <button class="modal-plan selected" data-plan="pro30" type="button">
+          <div class="price">$15 <small>USDC</small></div>
+          <span class="name">Pro 30</span>
+          <span class="blurb">A full month. Best value.</span>
+        </button>
+      </div>
+
+      <div class="chain-toggle" role="tablist" aria-label="Payment chain">
+        <button type="button" class="active" data-chain="base" role="tab" aria-selected="true">Base</button>
+        <button type="button" data-chain="solana" role="tab" aria-selected="false">Solana</button>
+      </div>
+
+      <div class="pay-box">
+        <div class="label">Send USDC to</div>
+        <div class="pay-row">
+          <span class="pay-address" id="pay-address">0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C</span>
+          <button class="copy-btn" data-action="copy" data-copy="0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C">COPY</button>
+        </div>
+        <div class="micro" id="pay-token">Base USDC · 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913</div>
+      </div>
+
+      <label class="tx-label" for="tx-input">Transaction hash</label>
+      <input class="tx-input" id="tx-input" spellcheck="false" autocomplete="off" placeholder="0x… or Solana signature">
+      <div class="activate-error" id="activate-error" role="alert"></div>
+      <button class="btn primary" id="activate-btn" style="width:100%;margin-top:4px" data-action="activate">Verify &amp; activate</button>
+
+      <div class="activate-result" id="activate-result" hidden>
+        <div class="label" style="font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)">Your Pro key</div>
+        <div class="key-box" id="key-output"></div>
+        <div class="micro" id="key-meta"></div>
+        <div class="result-actions">
+          <button class="btn ghost" data-action="copy-key">Copy key</button>
+          <button class="btn primary" data-action="use-key">Use key &amp; close</button>
+        </div>
+      </div>
+
+      <div class="modal-note">
+        <strong>Important:</strong> send only USDC on the selected chain. The amount you send determines the pass:
+        <strong>5 USDC → 7 days</strong>, <strong>15 USDC → 30 days</strong>. Transactions older than 30 days are rejected.
+        Keys are stateless and expire automatically.
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const $ = (selector, root = document) => root.querySelector(selector);
+      const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+      const HOT_FLAGS = new Set(["CONVICTION_WHALE", "LIQUIDITY_SHOCK", "WALLET_CLUSTER"]);
+
+      function readStoredKey() {
+        try { return localStorage.getItem("sharp.key") || ""; } catch { return ""; }
+      }
+      function storeKey(key) {
+        try { localStorage.setItem("sharp.key", key); } catch { /* storage may be blocked */ }
+      }
+      function clearStoredKey() {
+        try { localStorage.removeItem("sharp.key"); } catch { /* storage may be blocked */ }
+      }
+
+      const state = {
+        key: readStoredKey(),
+        data: null,
+        chain: "base",
+        loading: false,
+        timer: null,
+        pendingKey: "",
+        filters: { minUsd: "", minScore: "", query: "" }
+      };
+
+      function esc(value) {
+        return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;"
+        }[char]));
+      }
+
+      function usd(value) {
+        if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+        const number = Number(value);
+        if (number >= 1e6) return "$" + (number / 1e6).toFixed(2) + "M";
+        if (number >= 1e3) return "$" + (number / 1e3).toFixed(1) + "K";
+        return "$" + Math.round(number);
+      }
+
+      function pct(value) {
+        if (value === null || value === undefined) return "—";
+        return (Number(value) * 100).toFixed(1) + "%";
+      }
+
+      function timeAgo(seconds) {
+        const s = Math.max(0, Number(seconds) || 0);
+        if (s < 60) return Math.round(s) + "s ago";
+        if (s < 3600) return Math.round(s / 60) + "m ago";
+        return (s / 3600).toFixed(1) + "h ago";
+      }
+
+      function setStatus(text) {
+        const el = $("#status");
+        if (el) el.textContent = text;
+      }
+
+      function toast(message) {
+        const el = $("#toast");
+        if (!el) return;
+        el.textContent = message;
+        el.classList.add("show");
+        clearTimeout(toast._timer);
+        toast._timer = setTimeout(() => el.classList.remove("show"), 1800);
+      }
+
+      async function api(path, options = {}) {
+        const response = await fetch(path, options);
+        let body = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        if (!response.ok) {
+          const error = new Error(body?.error?.message || ("HTTP " + response.status));
+          error.status = response.status;
+          error.body = body;
+          throw error;
+        }
+        return body;
+      }
+
+      function signalCard(signal) {
+        const isCluster = signal.kind === "cluster";
+        const flags = (signal.flags || []).map((flag) => {
+          const hot = HOT_FLAGS.has(flag) ? " hot" : "";
+          const cluster = flag === "WALLET_CLUSTER" ? " cluster" : "";
+          return '<span class="flag' + hot + cluster + '">' + esc(flag.replaceAll("_", " ")) + "</span>";
+        }).join("");
+
+        const wallets = Array.isArray(signal.wallets) && signal.wallets.length
+          ? '<div class="wallet-list">' + signal.wallets.slice(0, 6).map((wallet) =>
+              '<span class="wallet">' + esc(wallet.address) + " <b>" + usd(wallet.notionalUsd) + "</b></span>"
+            ).join("") + (signal.wallets.length > 6
+              ? '<span class="wallet">+' + (signal.wallets.length - 6) + " more</span>"
+              : "") + "</div>"
+          : "";
+
+        const walletText = isCluster
+          ? signal.walletCount + " wallets converged"
+          : (signal.redacted ? signal.walletMasked : signal.wallet);
+
+        const txLink = signal.tx
+          ? ' · <a href="' + (String(signal.tx).startsWith("0x")
+              ? "https://polygonscan.com/tx/" + encodeURIComponent(signal.tx)
+              : "https://solscan.io/tx/" + encodeURIComponent(signal.tx)) +
+            '" target="_blank" rel="noopener">tx</a>'
+          : "";
+
+        return '<article class="signal ' + (isCluster ? "cluster" : "") + '">' +
+          '<div class="rank">' + String(signal.rank).padStart(2, "0") + "</div>" +
+          '<div class="signal-main">' +
+            "<h3>" + esc(signal.question) + "</h3>" +
+            '<div class="market-sub">' + esc(signal.outcome) + " · " +
+              (isCluster ? signal.walletCount + " wallets · " + (signal.tradeCount || 0) + " trades" : "single trade") +
+              " · " + timeAgo(signal.ageSeconds) + "</div>" +
+            '<div class="meta-row">' +
+              '<span class="pill ' + (signal.side === "BUY" ? "buy" : "sell") + '">' + esc(signal.side) + "</span>" +
+              '<span class="notional">' + usd(signal.notionalUsd) + "</span>" +
+              "<span>@ " + Number(signal.price || 0).toFixed(3) + "</span>" +
+              "<span>liq " + usd(signal.liquidityUsd) + "</span>" +
+              "<span>" + (signal.liquidityRatio != null ? pct(signal.liquidityRatio) + " of liq" : "liq n/a") + "</span>" +
+            "</div>" +
+            '<div class="flags">' + flags + "</div>" +
+            wallets +
+            '<div class="wallet-line">' + esc(walletText) + txLink + "</div>" +
+          "</div>" +
+          '<div class="score"><b>' + Number(signal.sharpScore || 0) + "</b><span>/100</span>" +
+            '<div class="score-bar"><i style="width:' + Math.min(100, Math.max(0, Number(signal.sharpScore || 0))) + '%"></i></div>' +
+            "<small>SHARP SCORE</small>" +
+          "</div>" +
+        "</article>";
+      }
+
+      function render(data) {
+        state.data = data;
+        const stats = data.stats || {};
+        $("#stat-trades").textContent = Number(stats.tradesScanned || 0).toLocaleString();
+        $("#stat-whales").textContent = Number(stats.whaleTrades || 0).toLocaleString();
+        $("#stat-clusters").textContent = Number(stats.clusters || 0).toLocaleString();
+        $("#stat-window").textContent = Math.max(1, Math.round((stats.windowSeconds || 0) / 60)) + "m";
+
+        const pro = data.tier && data.tier !== "free";
+        $("#pro-chip").classList.toggle("on", Boolean(state.key));
+        $("#signout-btn").hidden = !state.key;
+        $("#pro-filters").hidden = !state.key;
+        $("#feed-sub").textContent = pro
+          ? "Pro feed · full wallets, clusters, filters and CSV"
+          : "Top headline signals · wallets masked on free tier";
+
+        const signals = Array.isArray(data.signals) ? data.signals : [];
+        if (!signals.length) {
+          $("#signals").innerHTML =
+            '<div class="empty"><strong>The tape is quiet.</strong>' +
+            "<p>No sharp signals cleared the thresholds in this window. The feed refreshes automatically.</p></div>";
+          return;
+        }
+        $("#signals").innerHTML = signals.map(signalCard).join("");
+      }
+
+      function renderError(message) {
+        $("#signals").innerHTML =
+          '<div class="empty"><strong>Feed temporarily unavailable.</strong>' +
+          "<p>" + esc(message || "Could not reach Polymarket public data.") + "</p>" +
+          '<button class="btn ghost" data-action="retry">Retry</button></div>';
+      }
+
+      async function load() {
+        if (state.loading) return;
+        state.loading = true;
+        setStatus("Scanning Polymarket…");
+        try {
+          const params = new URLSearchParams();
+          if (state.key) {
+            for (const [key, value] of Object.entries(state.filters)) {
+              if (value) params.set(key, value);
+            }
+          }
+          const query = params.toString();
+          const path = state.key
+            ? "/api/pro/signals" + (query ? "?" + query : "")
+            : "/api/signals";
+          const data = await api(path, {
+            headers: state.key ? { authorization: "Bearer " + state.key } : {}
+          });
+          render(data);
+          setStatus("Live · " + Number(data.stats?.tradesScanned || 0).toLocaleString() + " trades scanned");
+        } catch (error) {
+          if (state.key && (error.status === 401 || error.status === 403)) {
+            state.key = "";
+            clearStoredKey();
+            state.loading = false;
+            setStatus("Key expired — showing free feed");
+            return load();
+          }
+          setStatus("Feed unavailable");
+          renderError(error.message);
+        } finally {
+          state.loading = false;
+        }
+      }
+
+      function openModal() {
+        $("#modal").hidden = false;
+        document.body.style.overflow = "hidden";
+        setTimeout(() => $("#tx-input")?.focus(), 60);
+      }
+
+      function closeModal() {
+        $("#modal").hidden = true;
+        document.body.style.overflow = "";
+      }
+
+      function setChain(chain) {
+        state.chain = chain;
+        $$(".chain-toggle button").forEach((button) => {
+          const active = button.dataset.chain === chain;
+          button.classList.toggle("active", active);
+          button.setAttribute("aria-selected", String(active));
+        });
+        const base = chain === "base";
+        $("#pay-address").textContent = base
+          ? "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C"
+          : "AWLoj1kvKdq5BGWVa4BVhUyyp7RUpwYDBS6sfUdHa8DA";
+        $("#pay-token").textContent = base
+          ? "Base USDC · 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          : "Solana USDC · EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+        const copy = $("[data-action='copy'][data-copy]");
+        if (copy) copy.dataset.copy = $("#pay-address").textContent;
+      }
+
+      async function copyText(text) {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast("Copied");
+        } catch {
+          toast("Copy failed");
+        }
+      }
+
+      async function activate() {
+        const tx = $("#tx-input").value.trim();
+        const errorEl = $("#activate-error");
+        errorEl.textContent = "";
+        if (!tx) {
+          errorEl.textContent = "Paste the USDC transfer transaction hash.";
+          return;
+        }
+        const button = $("#activate-btn");
+        button.disabled = true;
+        button.textContent = "Verifying on-chain…";
+        try {
+          const data = await api("/api/activate", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chain: state.chain, txHash: tx })
+          });
+          state.pendingKey = data.apiKey;
+          state.key = data.apiKey;
+          storeKey(data.apiKey);
+          $("#activate-result").hidden = false;
+          $("#key-output").textContent = data.apiKey;
+          $("#key-meta").textContent =
+            data.plan + " · " + data.chain + " · expires " +
+            new Date(data.expiresAt).toLocaleDateString();
+          $("#pro-chip").classList.add("on");
+          toast("Pro activated");
+          await load();
+        } catch (error) {
+          errorEl.textContent = error.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = "Verify & activate";
+        }
+      }
+
+      function useKey() {
+        if (state.pendingKey) {
+          state.key = state.pendingKey;
+          storeKey(state.pendingKey);
+        }
+        closeModal();
+        load();
+      }
+
+      function signOut() {
+        state.key = "";
+        state.pendingKey = "";
+        clearStoredKey();
+        $("#pro-chip").classList.remove("on");
+        closeModal();
+        load();
+        toast("Signed out");
+      }
+
+      async function downloadCsv() {
+        if (!state.key) {
+          openModal();
+          return;
+        }
+        const params = new URLSearchParams({ format: "csv" });
+        for (const [key, value] of Object.entries(state.filters)) {
+          if (value) params.set(key, value);
+        }
+        try {
+          const response = await fetch("/api/pro/signals?" + params.toString(), {
+            headers: { authorization: "Bearer " + state.key }
+          });
+          if (!response.ok) throw new Error("CSV export failed");
+          const blob = await response.blob();
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = "sharp-signals-" + new Date().toISOString().slice(0, 10) + ".csv";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          URL.revokeObjectURL(link.href);
+          toast("CSV downloaded");
+        } catch (error) {
+          toast(error.message || "CSV export failed");
+        }
+      }
+
+      function debounce(fn, ms) {
+        let timer = null;
+        return (...args) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => fn(...args), ms);
+        };
+      }
+
+      function bindFilters() {
+        const mapping = {
+          "min-usd": "minUsd",
+          "min-score": "minScore",
+          "query": "query"
+        };
+        for (const [id, key] of Object.entries(mapping)) {
+          const input = document.getElementById(id);
+          if (!input) continue;
+          const handler = debounce(() => {
+            state.filters[key] = input.value.trim();
+            if (state.key) load();
+          }, 450);
+          input.addEventListener("input", handler);
+          input.addEventListener("focus", () => {
+            if (!state.key) {
+              input.blur();
+              openModal();
+            }
+          });
+        }
+      }
+
+      document.addEventListener("click", (event) => {
+        const target = event.target.closest("[data-action], [data-plan], [data-chain]");
+        if (!target) return;
+
+        if (target.dataset.plan) {
+          $$(".modal-plan").forEach((plan) => plan.classList.toggle("selected", plan === target));
+          return;
+        }
+        if (target.dataset.chain) {
+          setChain(target.dataset.chain);
+          return;
+        }
+
+        const action = target.dataset.action;
+        if (action === "open-pro") openModal();
+        else if (action === "close-modal") closeModal();
+        else if (action === "refresh") load();
+        else if (action === "retry") load();
+        else if (action === "activate") activate();
+        else if (action === "copy") copyText(target.dataset.copy || "");
+        else if (action === "copy-key") copyText($("#key-output").textContent || "");
+        else if (action === "use-key") useKey();
+        else if (action === "signout") signOut();
+        else if (action === "download-csv") downloadCsv();
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !$("#modal").hidden) closeModal();
+      });
+
+      $("#modal").addEventListener("click", (event) => {
+        if (event.target === $("#modal")) closeModal();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") load();
+      });
+
+      function schedule() {
+        clearInterval(state.timer);
+        state.timer = setInterval(() => {
+          if (document.visibilityState === "visible") load();
+        }, 30000);
+      }
+
+      function init() {
+        bindFilters();
+        if (state.key) $("#pro-chip").classList.add("on");
+        $("#signout-btn").hidden = !state.key;
+        load();
+        schedule();
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

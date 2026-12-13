@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+/**
+ * Inlines src/page.html into src/worker.mjs and emits dist/worker.mjs.
+ * Zero dependencies. Fails loudly if the output is not self-contained.
+ */
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => readFile(join(root, p), "utf8");
+
+const workerSrc = await read("src/worker.mjs");
+const pageHtml = await read("src/page.html");
+const marker = 'const PAGE_HTML = "__PAGE_HTML__";';
+
+if (!workerSrc.includes(marker)) {
+  throw new Error(`build: marker ${marker} not found in src/worker.mjs`);
+}
+if (pageHtml.length < 2000) {
+  throw new Error("build: src/page.html looks too small; refusing to ship an empty dashboard");
+}
+
+// Use a function replacer: a string replacement would interpret `$$`, `$&`,
+// etc. in the inlined HTML and corrupt the dashboard JavaScript.
+const out = workerSrc.replace(
+  marker,
+  () => `const PAGE_HTML = ${JSON.stringify(pageHtml)};`
+);
+
+// Zero runtime dependencies: no bare imports, no require().
+if (/^\s*import\s/m.test(out) || /\brequire\s*\(/.test(out)) {
+  throw new Error("build: output contains an import/require; Sharp must stay dependency-free");
+}
+
+await mkdir(join(root, "dist"), { recursive: true });
+const bytes = Buffer.from(out, "utf8");
+const sha256 = createHash("sha256").update(bytes).digest("hex");
+await writeFile(join(root, "dist/worker.mjs"), bytes);
+
+const manifest = {
+  name: "sharp",
+  version: "1.0.0",
+  builtAt: new Date().toISOString(),
+  bytes: bytes.length,
+  kib: Number((bytes.length / 1024).toFixed(1)),
+  sha256,
+  exportsFetch: out.includes("export default { fetch }") && out.includes("export async function fetch"),
+  zeroRuntimeDependencies: true,
+  pageHtmlBytes: Buffer.byteLength(pageHtml, "utf8")
+};
+await writeFile(join(root, "dist/manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+console.log(
+  `built dist/worker.mjs  ${manifest.bytes} B (${manifest.kib} KiB)  sha256=${sha256.slice(0, 16)}…  exportsFetch=${manifest.exportsFetch}`
+);

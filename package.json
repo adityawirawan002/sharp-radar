@@ -1,0 +1,16 @@
+{
+  "name": "sharp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Sharp — prediction-market sharp-move and whale-cluster intelligence API + dashboard. Zero runtime dependencies.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && NODE_OPTIONS=\"--no-network-family-autoselection --dns-result-order=ipv4first\" node --test test/sharp.test.mjs",
+    "preview": "node scripts/serve.mjs",
+    "live-preview": "node scripts/live-preview.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

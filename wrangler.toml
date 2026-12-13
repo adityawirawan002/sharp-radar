@@ -1,0 +1,30 @@
+name = "sharp"
+main = "dist/worker.mjs"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+# Custom domain. The monis.dpdns.org zone must be active in the same
+# Cloudflare account. Wrangler creates the DNS record and certificate.
+routes = [
+  { pattern = "sharp.monis.dpdns.org", custom_domain = true }
+]
+
+[vars]
+PUBLIC_BASE_URL = "https://sharp.monis.dpdns.org"
+TRADE_PAGES = "3"
+MARKET_PAGES = "1"
+SNAPSHOT_TTL_SECONDS = "25"
+
+# SIGNING_SECRET is a Worker secret, never a var:
+#   npx wrangler secret put SIGNING_SECRET
+#
+# Optional replay protection (recommended once traffic starts):
+#   npx wrangler kv namespace create SHARP_KV
+# then uncomment and paste the returned id:
+#
+# [[kv_namespaces]]
+# binding = "SHARP_KV"
+# id = "<paste-id>"
+
+[observability]
+enabled = true
