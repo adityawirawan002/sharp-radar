@@ -10,13 +10,18 @@
  * PAGE_HTML assignment below.
  */
 
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 const SERVICE = "sharp";
 const BASE_URL = "https://sharp.monis.dpdns.org";
-const USER_AGENT = `Sharp/${VERSION} (+${BASE_URL})`;
+const USER_AGENT = `Sharp/2.1 (+${BASE_URL})`;
 
 const TRADES_URL = "https://data-api.polymarket.com/v2/trades";
 const GAMMA_URL = "https://gamma-api.polymarket.com/markets";
+const UMA_DISPUTED_URL =
+  "https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=disputed&order=volume24hr&ascending=false";
+const UMA_PROPOSED_URL =
+  "https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=proposed&order=volume24hr&ascending=false";
+const UMA_CACHE_SECONDS = 30;
 
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const PAY_BASE = "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C";
@@ -110,6 +115,12 @@ function round4(n) {
 function toNum(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
+}
+
+function numOrNull(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 function parseList(value) {
@@ -327,6 +338,7 @@ async function readJson(request) {
 
 async function fetchJson(url, options = {}) {
   const {
+    fetchImpl = globalThis.fetch,
     method = "GET",
     body,
     headers = {},
@@ -335,7 +347,7 @@ async function fetchJson(url, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await globalThis.fetch(url, {
+    const response = await fetchImpl(url, {
       method,
       body,
       headers: {
@@ -1106,6 +1118,224 @@ async function getSnapshot(env) {
 }
 
 /* ------------------------------------------------------------------ */
+/* OracleWatch — UMA Optimistic Oracle disputes & challenge windows     */
+/* ------------------------------------------------------------------ */
+
+function isoOrNow(value) {
+  const ms = Date.parse(String(value || ""));
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : new Date().toISOString();
+}
+
+function compareDisputes(a, b) {
+  return (
+    b.disputeScore - a.disputeScore ||
+    b.volumeUsd - a.volumeUsd ||
+    String(a.id || a.slug).localeCompare(String(b.id || b.slug))
+  );
+}
+
+/**
+ * Normalize one Gamma market row into a deterministic OracleWatch opportunity.
+ * Exported so the metric formulas can be regression-tested without networking.
+ */
+export function normalizeDisputeMarket(raw = {}, statusHint = "") {
+  if (!raw || typeof raw !== "object") return null;
+  const status = String(raw.umaResolutionStatus || statusHint || "").toLowerCase();
+  if (status !== "disputed" && status !== "proposed") return null;
+
+  const statuses = parseList(raw.umaResolutionStatuses)
+    .map((value) => String(value || "").toLowerCase())
+    .filter(Boolean);
+  const disputeRounds =
+    statuses.filter((value) => value === "disputed").length || (status === "disputed" ? 1 : 0);
+  const proposalCount =
+    statuses.filter((value) => value === "proposed").length || (status === "proposed" ? 1 : 0);
+
+  const outcomes = parseList(raw.outcomes).map((value) => String(value || ""));
+  const prices = parseList(raw.outcomePrices).map((value) => clamp(toNum(value), 0, 1));
+  const hasPrices = prices.length > 0;
+  let yesIndex = outcomes.findIndex((value) => /^yes$/i.test(value));
+  let noIndex = outcomes.findIndex((value) => /^no$/i.test(value));
+  if (yesIndex < 0) yesIndex = 0;
+  if (noIndex < 0) noIndex = 1;
+  const yesPrice = hasPrices ? clamp(toNum(prices[yesIndex] ?? prices[0]), 0, 1) : 0;
+  const noPrice = hasPrices
+    ? clamp(toNum(prices[noIndex] ?? prices[1] ?? (1 - yesPrice)), 0, 1)
+    : 0;
+  const dominantPrice = Math.max(yesPrice, noPrice);
+  const minPrice = Math.min(yesPrice, noPrice);
+  const maxPrice = Math.max(yesPrice, noPrice);
+
+  const challengeSpreadPct = !hasPrices
+    ? 0
+    : status === "proposed"
+      ? round2((1 - dominantPrice) * 100)
+      : round2(minPrice * 100);
+
+  const volume = Math.max(0, toNum(raw.volumeNum ?? raw.volume24hr));
+  const liquidity = Math.max(0, toNum(raw.liquidityNum ?? raw.liquidity));
+  const statusScore = status === "disputed" ? 35 : 18;
+  const roundsScore = Math.min(disputeRounds, 4) * 7;
+  const volumeScore = clamp(Math.log10(Math.max(volume, 1) / 1000) * 4.25, 0, 17);
+  const liquidityScore = clamp(Math.log10(Math.max(liquidity, 1) / 1000) * 2, 0, 8);
+  const tension =
+    status === "disputed"
+      ? minPrice >= 0.1 && maxPrice <= 0.9
+        ? clamp(minPrice * 24, 0, 12)
+        : 0
+      : clamp(challengeSpreadPct * 1.2, 0, 12);
+  const disputeScore = Math.round(
+    clamp(statusScore + roundsScore + volumeScore + liquidityScore + tension, 0, 100)
+  );
+
+  const flags = [];
+  if (status === "disputed") flags.push("ACTIVE_DISPUTE");
+  if (disputeRounds >= 3) flags.push("MULTI_ROUND_DISPUTE");
+  if (status === "proposed" && challengeSpreadPct >= 2) flags.push("CHALLENGE_WINDOW_SPREAD");
+  if (volume >= 100000) flags.push("HIGH_VOLUME");
+  if (hasPrices && dominantPrice <= 0.9) flags.push("CONTESTED_BOOK");
+
+  const slug = String(raw.slug || "").trim();
+  const id = String(raw.id || slug || "").trim();
+  if (!id) return null;
+  const resolutionSource =
+    typeof raw.resolutionSource === "string" ? raw.resolutionSource.trim() : null;
+  const umaBond = numOrNull(raw.umaBond);
+  const umaReward = numOrNull(raw.umaReward);
+
+  return {
+    id,
+    slug,
+    question: String(raw.question || "Untitled UMA market").trim(),
+    status,
+    umaResolutionStatus: status,
+    umaResolutionStatuses: statuses,
+    disputeRounds,
+    proposalCount,
+    yesPrice: round4(yesPrice),
+    noPrice: round4(noPrice),
+    dominantPrice: round4(dominantPrice),
+    challengeSpreadPct,
+    disputeScore,
+    flags,
+    volumeUsd: round2(volume),
+    liquidityUsd: round2(liquidity),
+    umaBond: umaBond === null ? null : round2(umaBond),
+    umaReward: umaReward === null ? null : round2(umaReward),
+    endDate: raw.endDate || null,
+    updatedAt: raw.updatedAt || null,
+    resolutionSource,
+    url: slug ? `https://polymarket.com/event/${encodeURIComponent(slug)}` : "https://polymarket.com/",
+    source: "polymarket"
+  };
+}
+
+let oracleWatchCache = { at: 0, data: null, promise: null };
+
+export function __resetOracleWatchCache() {
+  oracleWatchCache = { at: 0, data: null, promise: null };
+}
+
+export async function loadOracleWatch(
+  env = {},
+  { fetchImpl = globalThis.fetch, now = Date.now(), useCache = true } = {}
+) {
+  const ttl = Math.max(
+    5,
+    Number(env.ORACLEWATCH_TTL_SECONDS || env.DISPUTES_TTL_SECONDS || UMA_CACHE_SECONDS)
+  );
+  const nowMs = Date.now();
+  if (useCache && oracleWatchCache.data && nowMs - oracleWatchCache.at < ttl * 1000) {
+    return oracleWatchCache.data;
+  }
+  if (useCache && oracleWatchCache.promise) return oracleWatchCache.promise;
+
+  const run = async () => {
+    const started = Date.now();
+    const fetchOne = async (url) => {
+      const body = await fetchJson(url, { fetchImpl, timeout: 9000 });
+      return Array.isArray(body) ? body : [];
+    };
+    const [disputedResult, proposedResult] = await Promise.allSettled([
+      fetchOne(UMA_DISPUTED_URL),
+      fetchOne(UMA_PROPOSED_URL)
+    ]);
+    const errors = [];
+    if (disputedResult.status === "rejected") {
+      errors.push(`disputed: ${String(disputedResult.reason?.message || disputedResult.reason).slice(0, 160)}`);
+    }
+    if (proposedResult.status === "rejected") {
+      errors.push(`proposed: ${String(proposedResult.reason?.message || proposedResult.reason).slice(0, 160)}`);
+    }
+    if (disputedResult.status === "rejected" && proposedResult.status === "rejected") {
+      throw new Error(`UMA dispute upstream unavailable: ${errors.join(" | ")}`);
+    }
+
+    const byId = new Map();
+    const ingest = (rows, statusHint) => {
+      for (const row of rows) {
+        const market = normalizeDisputeMarket(row, statusHint);
+        if (!market) continue;
+        const existing = byId.get(market.id);
+        if (!existing || (existing.status !== "disputed" && market.status === "disputed")) {
+          byId.set(market.id, market);
+        }
+      }
+    };
+    if (disputedResult.status === "fulfilled") ingest(disputedResult.value, "disputed");
+    if (proposedResult.status === "fulfilled") ingest(proposedResult.value, "proposed");
+
+    const opportunities = [...byId.values()].sort(compareDisputes);
+    const summary = {
+      disputedCount: opportunities.filter((market) => market.status === "disputed").length,
+      proposedCount: opportunities.filter((market) => market.status === "proposed").length,
+      totalVolumeUsd: round2(
+        opportunities.reduce((sum, market) => sum + market.volumeUsd, 0)
+      ),
+      highTensionCount: opportunities.filter((market) =>
+        market.status === "disputed"
+          ? market.flags.includes("CONTESTED_BOOK")
+          : market.flags.includes("CHALLENGE_WINDOW_SPREAD")
+      ).length,
+      updatedAt: new Date(now).toISOString()
+    };
+
+    return {
+      opportunities,
+      summary,
+      sources: {
+        disputed: {
+          ok: disputedResult.status === "fulfilled",
+          count: disputedResult.status === "fulfilled" ? disputedResult.value.length : 0,
+          url: UMA_DISPUTED_URL
+        },
+        proposed: {
+          ok: proposedResult.status === "fulfilled",
+          count: proposedResult.status === "fulfilled" ? proposedResult.value.length : 0,
+          url: UMA_PROPOSED_URL
+        }
+      },
+      fetchedAt: new Date(now).toISOString(),
+      fetchMs: Date.now() - started,
+      partial: errors.length > 0,
+      errors
+    };
+  };
+
+  if (!useCache) return run();
+  oracleWatchCache.promise = run()
+    .then((data) => {
+      oracleWatchCache = { at: Date.now(), data, promise: null };
+      return data;
+    })
+    .catch((error) => {
+      oracleWatchCache.promise = null;
+      throw error;
+    });
+  return oracleWatchCache.promise;
+}
+
+/* ------------------------------------------------------------------ */
 /* On-chain activation                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -1482,6 +1712,9 @@ const PUBLIC_CHANNEL_COOLDOWN_SECONDS = 3600;
 const PUBLIC_CHANNEL_MIN_SCORE = 72;
 const MAX_SIGNALS_PER_TICK = 10;
 const MAX_ALERTS_PER_SUB_PER_TICK = 5;
+const MAX_UMA_ALERTS_PER_TICK = 5;
+const MAX_UMA_ALERTS_PER_SUB_PER_TICK = 3;
+const UMA_SEEN_PREFIX = "uma:seen:";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -1566,6 +1799,22 @@ function validateAlertInput(body) {
   const query = body.query === undefined || body.query === null
     ? ""
     : String(body.query).trim().slice(0, 100);
+  const umaAlerts = body.umaAlerts === undefined ? true : Boolean(body.umaAlerts);
+  const umaMinScoreRaw =
+    body.umaMinScore === undefined || body.umaMinScore === ""
+      ? null
+      : Number(body.umaMinScore);
+  if (
+    umaMinScoreRaw !== null &&
+    (!Number.isFinite(umaMinScoreRaw) || umaMinScoreRaw < 0 || umaMinScoreRaw > 100)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: "invalid_uma_min_score",
+      message: "umaMinScore must be a number between 0 and 100."
+    };
+  }
 
   return {
     ok: true,
@@ -1575,6 +1824,8 @@ function validateAlertInput(body) {
       minScore: Math.round(minScoreRaw),
       minUsd: Math.round(minUsdRaw),
       query,
+      umaAlerts,
+      umaMinScore: umaMinScoreRaw === null ? null : Math.round(umaMinScoreRaw),
       enabled
     }
   };
@@ -1705,11 +1956,89 @@ export function formatTelegramHtml(
   return lines.join("\n");
 }
 
-async function sendDiscordWebhook(webhookUrl, signal, { isTest = false, baseUrl = BASE_URL } = {}) {
+export function formatUmaDiscordEmbed(market, { isTest = false, baseUrl = BASE_URL } = {}) {
+  const status = String(market.status || "proposed").toUpperCase();
+  const flagsText =
+    Array.isArray(market.flags) && market.flags.length
+      ? market.flags.map((flag) => `\`${flag}\``).join(" · ")
+      : "NONE";
+  const resolution = market.resolutionSource
+    ? truncateText(market.resolutionSource, 280)
+    : "n/a";
+
+  return {
+    username: "Sharp OracleWatch",
+    embeds: [
+      {
+        title: `${isTest ? "[TEST] " : ""}[${status}] ${truncateText(
+          market.question || "Polymarket UMA market",
+          180
+        )}`,
+        url: market.url || baseUrl,
+        description: `Dispute score **${Number(market.disputeScore || 0)}/100**\n${flagsText}`,
+        color: market.status === "disputed" ? 0xff6b6b : 0x4dd8ff,
+        fields: [
+          { name: "Challenge spread", value: `${Number(market.challengeSpreadPct || 0).toFixed(2)}%`, inline: true },
+          { name: "Dispute rounds", value: String(Number(market.disputeRounds || 0)), inline: true },
+          {
+            name: "YES / NO",
+            value: `${Number(market.yesPrice || 0).toFixed(3)} / ${Number(market.noPrice || 0).toFixed(3)}`,
+            inline: true
+          },
+          { name: "Volume", value: formatUsd(Number(market.volumeUsd || 0)), inline: true },
+          { name: "Liquidity", value: formatUsd(Number(market.liquidityUsd || 0)), inline: true },
+          {
+            name: "UMA bond",
+            value: market.umaBond === null || market.umaBond === undefined
+              ? "n/a"
+              : formatUsd(Number(market.umaBond)),
+            inline: true
+          },
+          { name: "Resolution source", value: resolution, inline: false }
+        ],
+        footer: {
+          text: `Sharp v${VERSION} · OracleWatch · ${baseUrl} · Read-only analytics, not financial advice`
+        },
+        timestamp: isoOrNow(market.updatedAt)
+      }
+    ]
+  };
+}
+
+export function formatUmaTelegramHtml(market, { isTest = false, baseUrl = BASE_URL } = {}) {
+  const status = String(market.status || "proposed").toUpperCase();
+  const flagsText =
+    Array.isArray(market.flags) && market.flags.length ? market.flags.join(", ") : "NONE";
+  const lines = [
+    `${isTest ? "[TEST] " : ""}${market.status === "disputed" ? "🚨" : "⏳"} <b>SHARP ORACLEWATCH · ${escapeHtml(status)}</b>`,
+    `<b>${escapeHtml(truncateText(market.question || "Polymarket UMA market", 220))}</b>`,
+    `⚖️ <b>Dispute score:</b> ${Number(market.disputeScore || 0)}/100 · <b>Spread:</b> ${Number(
+      market.challengeSpreadPct || 0
+    ).toFixed(2)}% · <b>Rounds:</b> ${Number(market.disputeRounds || 0)}`,
+    `📊 <b>YES / NO:</b> <code>${Number(market.yesPrice || 0).toFixed(3)}</code> / <code>${Number(
+      market.noPrice || 0
+    ).toFixed(3)}</code>`,
+    `💵 <b>Volume:</b> ${formatUsd(Number(market.volumeUsd || 0))} · <b>Liquidity:</b> ${formatUsd(
+      Number(market.liquidityUsd || 0)
+    )} · <b>UMA bond:</b> ${
+      market.umaBond === null || market.umaBond === undefined
+        ? "n/a"
+        : formatUsd(Number(market.umaBond))
+    }`,
+    `🏷 <b>Flags:</b> <code>${escapeHtml(flagsText)}</code>`
+  ];
+  if (market.resolutionSource) {
+    lines.push(`📄 <b>Resolution source:</b> ${escapeHtml(truncateText(market.resolutionSource, 220))}`);
+  }
+  lines.push(`🔗 <a href="${escapeHtml(market.url || baseUrl)}">Open Polymarket market</a>`);
+  lines.push(`<a href="${escapeHtml(baseUrl)}">Sharp OracleWatch</a>`);
+  return lines.join("\n");
+}
+
+async function sendDiscordRaw(webhookUrl, payload) {
   if (!DISCORD_WEBHOOK_RE.test(String(webhookUrl || ""))) {
     return { channel: "discord", delivered: false, httpStatus: null, error: "Invalid Discord webhook URL" };
   }
-  const payload = formatDiscordEmbed(signal, { isTest, baseUrl });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
@@ -1747,6 +2076,11 @@ async function sendDiscordWebhook(webhookUrl, signal, { isTest = false, baseUrl 
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function sendDiscordWebhook(webhookUrl, signal, { isTest = false, baseUrl = BASE_URL } = {}) {
+  const payload = formatDiscordEmbed(signal, { isTest, baseUrl });
+  return sendDiscordRaw(webhookUrl, payload);
 }
 
 async function sendTelegramMessage(botToken, chatId, html) {
@@ -1811,6 +2145,24 @@ async function dispatchAlertToSubscriber(sub, signal, env, { isTest = false } = 
   }
   if (sub.telegramChatId) {
     const html = formatTelegramHtml(signal, { isTest, publicChannel: false, baseUrl });
+    results.push(await sendTelegramMessage(env.SHARP_TG_BOT_TOKEN, sub.telegramChatId, html));
+  }
+  return results;
+}
+
+async function dispatchUmaAlertToSubscriber(sub, market, env, { isTest = false } = {}) {
+  const baseUrl = env.PUBLIC_BASE_URL || BASE_URL;
+  const results = [];
+  if (sub.discordWebhookUrl) {
+    results.push(
+      await sendDiscordRaw(
+        sub.discordWebhookUrl,
+        formatUmaDiscordEmbed(market, { isTest, baseUrl })
+      )
+    );
+  }
+  if (sub.telegramChatId) {
+    const html = formatUmaTelegramHtml(market, { isTest, baseUrl });
     results.push(await sendTelegramMessage(env.SHARP_TG_BOT_TOKEN, sub.telegramChatId, html));
   }
   return results;
@@ -1968,6 +2320,11 @@ export async function scheduled(event = {}, env = {}, ctx = {}) {
     expiredSkipped: 0,
     alertsSent: 0,
     duplicatesSkipped: 0,
+    umaEligibleSubscribers: 0,
+    umaScanned: 0,
+    umaCandidates: 0,
+    umaAlertsSent: 0,
+    umaDuplicatesSkipped: 0,
     publicChannelPosted: false,
     publicChannelRateLimited: false,
     errors: []
@@ -2049,6 +2406,78 @@ export async function scheduled(event = {}, env = {}, ctx = {}) {
     }
   }
 
+  // OracleWatch: UMA disputes + 2-hour challenge-window proposals.
+  // Default-on for Pro alert subscribers; set umaAlerts:false to opt out.
+  const umaSubs = activeSubs.filter(
+    (sub) =>
+      sub.umaAlerts !== false &&
+      (sub.discordWebhookUrl || sub.telegramChatId)
+  );
+  summary.umaEligibleSubscribers = umaSubs.length;
+  if (umaSubs.length > 0) {
+    try {
+      const watch = await loadOracleWatch(env);
+      summary.umaScanned = watch.opportunities.length;
+      const candidates = watch.opportunities.filter(
+        (market) =>
+          (market.status === "disputed" && market.volumeUsd >= 100000) ||
+          (market.status === "proposed" &&
+            market.challengeSpreadPct >= 5 &&
+            market.volumeUsd >= 25000)
+      );
+      summary.umaCandidates = candidates.length;
+      const perSubUmaSent = new Map();
+      let processed = 0;
+
+      for (const market of candidates) {
+        if (processed >= MAX_UMA_ALERTS_PER_TICK) break;
+        const matchingSubs = umaSubs.filter((sub) => {
+          const sentCount = perSubUmaSent.get(sub.subId) || 0;
+          if (sentCount >= MAX_UMA_ALERTS_PER_SUB_PER_TICK) return false;
+          if (
+            sub.umaMinScore !== null &&
+            sub.umaMinScore !== undefined &&
+            Number.isFinite(Number(sub.umaMinScore)) &&
+            market.disputeScore < Number(sub.umaMinScore)
+          ) {
+            return false;
+          }
+          return true;
+        });
+        if (!matchingSubs.length) continue;
+
+        const seenKey = `${UMA_SEEN_PREFIX}${market.id}:${market.status}:${market.disputeRounds}`;
+        if (await kvGet(env, seenKey)) {
+          summary.umaDuplicatesSkipped += 1;
+          continue;
+        }
+
+        let sentForMarket = 0;
+        for (const sub of matchingSubs) {
+          const results = await dispatchUmaAlertToSubscriber(sub, market, env, {
+            isTest: false
+          });
+          for (const res of results) {
+            if (res.delivered) {
+              sentForMarket += 1;
+              summary.umaAlertsSent += 1;
+              perSubUmaSent.set(sub.subId, (perSubUmaSent.get(sub.subId) || 0) + 1);
+            } else if (res.error) {
+              summary.errors.push(`${sub.subId}:${res.channel}: ${res.error}`);
+            }
+          }
+        }
+
+        if (sentForMarket > 0) {
+          await kvPut(env, seenKey, String(now), { expirationTtl: SEEN_TTL_SECONDS });
+          processed += 1;
+        }
+      }
+    } catch (error) {
+      summary.errors.push(`uma: ${String(error?.message || error).slice(0, 160)}`);
+    }
+  }
+
   // Free Public Telegram Alpha Funnel Channel (max 1 post per 60 min, sharpScore >= 72).
   if (env.PUBLIC_TG_CHANNEL_ID && env.SHARP_TG_BOT_TOKEN && signals.length > 0) {
     const lastTsRaw = await kvGet(env, PUBLIC_CHANNEL_LAST_TS_KEY);
@@ -2109,6 +2538,179 @@ function intParam(value, fallback, min, max) {
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, parsed));
+}
+
+function optionalNumberParam(params, name) {
+  const raw = params.get(name);
+  if (raw === null || raw === "") return { ok: true, value: 0 };
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return { ok: false, value: 0 };
+  return { ok: true, value };
+}
+
+function disputesCsvResponse(markets) {
+  const columns = [
+    "rank",
+    "id",
+    "slug",
+    "question",
+    "status",
+    "disputeScore",
+    "challengeSpreadPct",
+    "disputeRounds",
+    "proposalCount",
+    "yesPrice",
+    "noPrice",
+    "dominantPrice",
+    "volumeUsd",
+    "liquidityUsd",
+    "umaBond",
+    "umaReward",
+    "endDate",
+    "updatedAt",
+    "resolutionSource",
+    "flags",
+    "url"
+  ];
+  const rows = [columns.join(",")];
+  markets.forEach((market, index) => {
+    const values = {
+      rank: index + 1,
+      id: market.id,
+      slug: market.slug,
+      question: market.question,
+      status: market.status,
+      disputeScore: market.disputeScore,
+      challengeSpreadPct: market.challengeSpreadPct,
+      disputeRounds: market.disputeRounds,
+      proposalCount: market.proposalCount,
+      yesPrice: market.yesPrice,
+      noPrice: market.noPrice,
+      dominantPrice: market.dominantPrice,
+      volumeUsd: market.volumeUsd,
+      liquidityUsd: market.liquidityUsd,
+      umaBond: market.umaBond,
+      umaReward: market.umaReward,
+      endDate: market.endDate,
+      updatedAt: market.updatedAt,
+      resolutionSource: market.resolutionSource,
+      flags: market.flags.join("|"),
+      url: market.url
+    };
+    rows.push(columns.map((column) => csvCell(values[column])).join(","));
+  });
+  const date = new Date().toISOString().slice(0, 10);
+  return new Response(rows.join("\n"), {
+    status: 200,
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="sharp-disputes-${date}.csv"`,
+      "cache-control": "no-store",
+      ...CORS
+    }
+  });
+}
+
+async function handleDisputes(request, env) {
+  const url = new URL(request.url);
+  const header = request.headers.get("authorization") || "";
+  let auth = null;
+  if (header) {
+    auth = await authenticate(request, env);
+    if (!auth.ok) return errorResponse(auth.status, auth.code, auth.message);
+  }
+  const pro = Boolean(auth?.ok);
+
+  let watch;
+  try {
+    watch = await loadOracleWatch(env);
+  } catch (error) {
+    return errorResponse(
+      502,
+      "upstream_unavailable",
+      "Polymarket UMA dispute data is temporarily unavailable. Try again in a moment.",
+      { detail: String(error?.message || error).slice(0, 180) }
+    );
+  }
+
+  let selected;
+  let filters = null;
+  if (pro) {
+    const status = String(url.searchParams.get("status") || "all").toLowerCase();
+    if (!["all", "disputed", "proposed"].includes(status)) {
+      return errorResponse(
+        400,
+        "invalid_status",
+        "status must be one of: all, disputed, proposed."
+      );
+    }
+    const minVolume = optionalNumberParam(url.searchParams, "min_volume");
+    if (!minVolume.ok) {
+      return errorResponse(400, "invalid_min_volume", "min_volume must be a non-negative number.");
+    }
+    const minSpread = optionalNumberParam(url.searchParams, "min_spread");
+    if (!minSpread.ok) {
+      return errorResponse(400, "invalid_min_spread", "min_spread must be a non-negative number.");
+    }
+    const limit = intParam(url.searchParams.get("limit"), 50, 1, 50);
+    selected = watch.opportunities
+      .filter((market) => status === "all" || market.status === status)
+      .filter((market) => market.volumeUsd >= minVolume.value)
+      .filter((market) => market.challengeSpreadPct >= minSpread.value)
+      .slice(0, limit);
+    filters = {
+      status,
+      min_volume: minVolume.value,
+      min_spread: minSpread.value,
+      limit
+    };
+    if (String(url.searchParams.get("format") || "json").toLowerCase() === "csv") {
+      return disputesCsvResponse(selected);
+    }
+  } else {
+    selected = watch.opportunities.slice(0, 8);
+  }
+
+  const body = {
+    ok: true,
+    service: SERVICE,
+    version: VERSION,
+    tier: pro ? auth.payload.t : "free",
+    updatedAt: watch.summary.updatedAt,
+    fetchedAt: watch.fetchedAt,
+    summary: {
+      ...watch.summary,
+      returned: selected.length,
+      available: watch.opportunities.length
+    },
+    sources: watch.sources,
+    filters,
+    count: selected.length,
+    opportunities: selected,
+    disclaimer:
+      "Public read-only UMA optimistic-oracle analytics. Not financial advice. No trading, custody, or execution."
+  };
+
+  if (pro) {
+    body.key = {
+      tier: auth.payload.t,
+      chain: auth.payload.chain || null,
+      issuedAt: auth.payload.iat ? new Date(auth.payload.iat * 1000).toISOString() : null,
+      expiresAt: new Date(auth.payload.exp * 1000).toISOString()
+    };
+  } else {
+    body.upgrade = {
+      message:
+        "Unlock all 50 UMA disputes, CSV export & instant Discord/Telegram dispute alerts with Pro.",
+      plans: PLANS,
+      activate: "POST /api/activate with { chain, txHash }",
+      proEndpoint: "GET /api/disputes with Authorization: Bearer sharp_..."
+    };
+  }
+
+  return jsonResponse(body, 200, {
+    "cache-control": pro ? "no-store" : "public, max-age=15"
+  });
 }
 
 function filterSignals(signals, params) {
@@ -2328,6 +2930,36 @@ const MCP_TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "get_uma_disputes",
+    description:
+      "Free OracleWatch feed: live Polymarket UMA optimistic-oracle disputes and proposed resolutions, ranked by disputeScore with challenge spread, dispute rounds, YES/NO odds, volume, liquidity, UMA bond, and flags.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["all", "disputed", "proposed"],
+          default: "all",
+          description: "Filter by UMA resolution status."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          default: 8,
+          description: "Number of OracleWatch opportunities to return (max 20)."
+        },
+        min_volume: {
+          type: "number",
+          minimum: 0,
+          default: 0,
+          description: "Minimum market volume in USD."
+        }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
@@ -2362,7 +2994,7 @@ async function mcpHandle(message, request, env) {
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: SERVICE, version: VERSION },
       instructions:
-        "Sharp exposes prediction-market sharp-move and whale-cluster intelligence. Use get_sharp_signals for a free preview, or get_pro_signals with a Sharp Pro key for full wallets and filters."
+        "Sharp exposes prediction-market sharp-move, whale-cluster, and UMA OracleWatch intelligence. Use get_sharp_signals or get_uma_disputes for free previews, or get_pro_signals with a Sharp Pro key for full wallets and filters."
     });
   }
   if (method === "ping") return mcpOk(id, {});
@@ -2371,8 +3003,41 @@ async function mcpHandle(message, request, env) {
   if (method === "tools/call") {
     const name = params?.name;
     const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-    if (name !== "get_sharp_signals" && name !== "get_pro_signals") {
+    if (!["get_sharp_signals", "get_pro_signals", "get_uma_disputes"].includes(name)) {
       return mcpErr(id, -32602, `Unknown tool: ${String(name)}`);
+    }
+
+    if (name === "get_uma_disputes") {
+      const status = String(args.status || "all").toLowerCase();
+      if (!["all", "disputed", "proposed"].includes(status)) {
+        return mcpErr(id, -32602, "status must be one of: all, disputed, proposed.");
+      }
+      const limit = intParam(args.limit, 8, 1, 20);
+      const minVolume = Math.max(0, toNum(args.min_volume));
+      let watch;
+      try {
+        watch = await loadOracleWatch(env);
+      } catch {
+        return mcpErr(id, -32603, "Polymarket UMA dispute data is temporarily unavailable.");
+      }
+      const opportunities = watch.opportunities
+        .filter((market) => status === "all" || market.status === status)
+        .filter((market) => market.volumeUsd >= minVolume)
+        .slice(0, limit);
+      return mcpOk(
+        id,
+        mcpToolResult({
+          tier: "free",
+          count: opportunities.length,
+          summary: {
+            ...watch.summary,
+            returned: opportunities.length,
+            available: watch.opportunities.length
+          },
+          filters: { status, limit, min_volume: minVolume },
+          opportunities
+        })
+      );
     }
 
     let snapshot;
@@ -2478,7 +3143,7 @@ const OPENAPI = {
     title: "Sharp API",
     version: VERSION,
     description:
-      "Prediction-market sharp-move and whale-cluster intelligence from 100% public, read-only Polymarket data. Free headline tier; self-verifying on-chain USDC Pro passes."
+      "Prediction-market sharp-move, whale-cluster, and UMA OracleWatch intelligence from 100% public, read-only Polymarket data. Free headline tier; self-verifying on-chain USDC Pro passes."
   },
   servers: [{ url: BASE_URL }],
   paths: {
@@ -2496,6 +3161,31 @@ const OPENAPI = {
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 8 } }
         ],
         responses: { "200": { description: "Signal envelope" } }
+      }
+    },
+    "/api/disputes": {
+      get: {
+        summary: "OracleWatch — live UMA disputes and 2-hour challenge windows",
+        description:
+          "Free tier returns the top 8 UMA disputes/proposals plus the full aggregate summary. A valid Pro Bearer key returns up to 50 opportunities with status, min_volume, min_spread filters, and CSV export.",
+        security: [{}, { bearerAuth: [] }],
+        parameters: [
+          {
+            name: "status",
+            in: "query",
+            schema: { type: "string", enum: ["all", "disputed", "proposed"], default: "all" }
+          },
+          { name: "min_volume", in: "query", schema: { type: "number", minimum: 0 } },
+          { name: "min_spread", in: "query", schema: { type: "number", minimum: 0 } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50 } },
+          { name: "format", in: "query", schema: { type: "string", enum: ["json", "csv"] } }
+        ],
+        responses: {
+          "200": { description: "OracleWatch envelope (JSON or CSV)" },
+          "400": { description: "Invalid status or numeric filter" },
+          "401": { description: "Supplied Pro key is missing, expired, or invalid" },
+          "502": { description: "Polymarket UMA upstream unavailable" }
+        }
       }
     },
     "/api/pro/signals": {
@@ -2558,6 +3248,8 @@ const OPENAPI = {
                   minScore: { type: "number", minimum: 0, maximum: 100, default: 70 },
                   minUsd: { type: "number", minimum: 0, default: 5000 },
                   query: { type: "string", default: "" },
+                  umaAlerts: { type: "boolean", default: true },
+                  umaMinScore: { type: ["number", "null"], minimum: 0, maximum: 100 },
                   enabled: { type: "boolean", default: true }
                 }
               }
@@ -2620,7 +3312,7 @@ const OPENAPI = {
       post: {
         summary: "MCP streamable HTTP endpoint",
         description:
-          "JSON-RPC 2.0 MCP server. Tools: get_sharp_signals (free), get_pro_signals (Pro key).",
+          "JSON-RPC 2.0 MCP server. Tools: get_sharp_signals (free), get_uma_disputes (free OracleWatch), get_pro_signals (Pro key).",
         responses: { "200": { description: "JSON-RPC response" } }
       }
     }
@@ -2653,6 +3345,44 @@ const OPENAPI = {
           tx: { type: ["string", "null"] }
         }
       },
+      DisputeOpportunity: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          slug: { type: "string" },
+          question: { type: "string" },
+          status: { type: "string", enum: ["disputed", "proposed"] },
+          umaResolutionStatuses: { type: "array", items: { type: "string" } },
+          disputeRounds: { type: "integer", minimum: 0 },
+          proposalCount: { type: "integer", minimum: 0 },
+          yesPrice: { type: "number", minimum: 0, maximum: 1 },
+          noPrice: { type: "number", minimum: 0, maximum: 1 },
+          dominantPrice: { type: "number", minimum: 0, maximum: 1 },
+          challengeSpreadPct: { type: "number", minimum: 0 },
+          disputeScore: { type: "integer", minimum: 0, maximum: 100 },
+          flags: { type: "array", items: { type: "string" } },
+          volumeUsd: { type: "number", minimum: 0 },
+          liquidityUsd: { type: "number", minimum: 0 },
+          umaBond: { type: ["number", "null"] },
+          umaReward: { type: ["number", "null"] },
+          endDate: { type: ["string", "null"] },
+          updatedAt: { type: ["string", "null"] },
+          resolutionSource: { type: ["string", "null"] },
+          url: { type: "string" }
+        }
+      },
+      DisputeSummary: {
+        type: "object",
+        properties: {
+          disputedCount: { type: "integer" },
+          proposedCount: { type: "integer" },
+          totalVolumeUsd: { type: "number" },
+          highTensionCount: { type: "integer" },
+          updatedAt: { type: "string", format: "date-time" },
+          returned: { type: "integer" },
+          available: { type: "integer" }
+        }
+      },
       Error: {
         type: "object",
         properties: {
@@ -2673,22 +3403,32 @@ const OPENAPI = {
 const LLMS_TXT = [
   "# Sharp",
   "",
-  "> Prediction-market sharp-move and whale-cluster intelligence from 100% public, read-only Polymarket data.",
+  "> Prediction-market sharp-move, whale-cluster, and UMA OracleWatch intelligence from 100% public, read-only Polymarket data.",
   "",
   "Sharp scans recent Polymarket trades, joins them to live market liquidity, and ranks whale trades,",
   "multi-wallet convergence clusters, liquidity shocks, longshot snipes, and near-expiry sweeps with a",
   "deterministic 0–100 sharpScore.",
+  "",
+  "OracleWatch scans live Polymarket UMA optimistic-oracle disputes and proposed resolutions, including",
+  "the 2-hour challenge window, and ranks them with a deterministic 0–100 disputeScore.",
   "",
   "## Endpoints",
   "",
   `- GET ${BASE_URL}/api/health — service status`,
   `- GET ${BASE_URL}/api/signals — free top-8 headline feed (wallets masked)`,
   `- GET ${BASE_URL}/api/pro/signals — Pro feed, up to 50 signals, full wallets, filters, CSV`,
+  `- GET ${BASE_URL}/api/disputes — OracleWatch UMA disputes/proposals; free top 8 + full summary, Pro up to 50 with ?status=all|disputed|proposed&min_volume=&min_spread=&format=csv`,
   `- GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro real-time Discord Webhook & Telegram push alerts (*/2 * * * * cron)`,
   `- POST ${BASE_URL}/api/pro/alerts/test — send a live formatted test alert to registered destination`,
   `- POST ${BASE_URL}/api/activate — verify a Base or Solana USDC transfer and return a signed key (idempotent KV replay protection)`,
-  `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (get_sharp_signals, get_pro_signals)`,
+  `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (get_sharp_signals, get_uma_disputes, get_pro_signals)`,
   `- GET ${BASE_URL}/openapi.json — OpenAPI 3.1`,
+  "",
+  "## OracleWatch metrics",
+  "",
+  "- `challengeSpreadPct`: proposed markets = `(1 - dominantPrice) * 100` (edge left on the book during the challenge window); disputed markets = `min(yesPrice, noPrice) * 100` (contested uncertainty).",
+  "- `disputeScore` (0–100): status, dispute rounds, log-scaled volume, liquidity, and active price tension.",
+  "- Flags: `ACTIVE_DISPUTE`, `MULTI_ROUND_DISPUTE`, `CHALLENGE_WINDOW_SPREAD`, `HIGH_VOLUME`, `CONTESTED_BOOK`.",
   "",
   "## Pricing (no KYC, no account, no Stripe)",
   "",
@@ -2747,7 +3487,7 @@ const SERVER_JSON = {
   $schema: "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   name: "io.github.adityawirawan002/sharp",
   description:
-    "Polymarket whale & cluster radar API, MCP, and Discord/Telegram push alerts (Base/Solana USDC).",
+    "Polymarket whale, cluster & UMA oracle dispute radar API, MCP, and push alerts (USDC).",
   version: VERSION,
   websiteUrl: BASE_URL,
   remotes: [{ type: "streamable-http", url: `${BASE_URL}/mcp` }]
@@ -2789,6 +3529,7 @@ export async function fetch(request, env = {}, ctx = {}) {
           health: "/api/health",
           freeSignals: "/api/signals",
           proSignals: "/api/pro/signals",
+          disputes: "/api/disputes",
           proAlerts: "/api/pro/alerts",
           proAlertsTest: "POST /api/pro/alerts/test",
           activate: "POST /api/activate",
@@ -2815,6 +3556,15 @@ export async function fetch(request, env = {}, ctx = {}) {
           telegramConfigured: Boolean(env.SHARP_TG_BOT_TOKEN),
           publicChannelConfigured: Boolean(env.SHARP_TG_BOT_TOKEN && env.PUBLIC_TG_CHANNEL_ID)
         },
+        oracleWatch: {
+          enabled: true,
+          cacheSeconds: Number(env.ORACLEWATCH_TTL_SECONDS || UMA_CACHE_SECONDS),
+          mcpTool: "get_uma_disputes",
+          upstreams: {
+            disputed: UMA_DISPUTED_URL,
+            proposed: UMA_PROPOSED_URL
+          }
+        },
         snapshotTtlSeconds: Number(env.SNAPSHOT_TTL_SECONDS || 25),
         upstreams: {
           trades: TRADES_URL,
@@ -2832,20 +3582,27 @@ export async function fetch(request, env = {}, ctx = {}) {
       if (request.method !== "GET") {
         return errorResponse(405, "method_not_allowed", "Use GET for signals.");
       }
-      return handleSignals(request, env, { pro: false });
+      return await handleSignals(request, env, { pro: false });
+    }
+
+    if (path === "/api/disputes") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for UMA disputes.");
+      }
+      return await handleDisputes(request, env);
     }
 
     if (path === "/api/pro/signals") {
       if (request.method !== "GET") {
         return errorResponse(405, "method_not_allowed", "Use GET for signals.");
       }
-      return handleSignals(request, env, { pro: true });
+      return await handleSignals(request, env, { pro: true });
     }
 
     if (path === "/api/pro/alerts") {
-      if (request.method === "GET") return handleGetProAlerts(request, env);
-      if (request.method === "POST") return handleSaveProAlerts(request, env);
-      if (request.method === "DELETE") return handleDeleteProAlerts(request, env);
+      if (request.method === "GET") return await handleGetProAlerts(request, env);
+      if (request.method === "POST") return await handleSaveProAlerts(request, env);
+      if (request.method === "DELETE") return await handleDeleteProAlerts(request, env);
       return errorResponse(405, "method_not_allowed", "Use GET, POST, or DELETE for alerts.");
     }
 
@@ -2853,21 +3610,21 @@ export async function fetch(request, env = {}, ctx = {}) {
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST to send a test alert.");
       }
-      return handleTestProAlerts(request, env);
+      return await handleTestProAlerts(request, env);
     }
 
     if (path === "/api/activate") {
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST to activate a pass.");
       }
-      return handleActivate(request, env);
+      return await handleActivate(request, env);
     }
 
     if (path === "/mcp") {
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST for MCP JSON-RPC.");
       }
-      return handleMcp(request, env);
+      return await handleMcp(request, env);
     }
 
     if (path === "/openapi.json") {

@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sharp — Prediction Market Whale Radar</title>
-  <meta name="description" content="Real-time Polymarket whale trades, wallet convergence clusters, and conviction flags. Public read-only prediction-market intelligence. Free headline feed; $5 / $15 USDC Pro passes.">
+  <title>Sharp — Prediction Market Whale Radar &amp; UMA OracleWatch</title>
+  <meta name="description" content="Real-time Polymarket whale trades, wallet convergence clusters, UMA dispute tracking, and conviction flags. Public read-only prediction-market intelligence. Free headline feed; $5 / $15 USDC Pro passes.">
   <meta name="theme-color" content="#08090a">
-  <meta property="og:title" content="Sharp — Prediction Market Whale Radar">
-  <meta property="og:description" content="Follow the money before the crowd. Live whale trades and wallet clusters across Polymarket.">
+  <meta property="og:title" content="Sharp — Prediction Market Whale Radar &amp; UMA OracleWatch">
+  <meta property="og:description" content="Follow the money before the crowd. Live whale trades, wallet clusters, and UMA disputes across Polymarket.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sharp.monis.dpdns.org/">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -142,6 +142,81 @@
       background:rgba(255,255,255,.02);color:var(--muted);font-size:16px;line-height:1;
     }
     .icon-btn:hover{color:var(--acid);border-color:rgba(200,255,77,.3)}
+
+    /* feed switcher */
+    .feed-switcher{
+      display:flex;align-items:center;gap:5px;width:max-content;max-width:100%;
+      padding:5px;margin-bottom:18px;border:1px solid var(--line);border-radius:13px;
+      background:#0a0b0d;overflow:auto;
+    }
+    .feed-tab{
+      display:inline-flex;align-items:center;gap:8px;min-height:35px;padding:0 14px;
+      border:0;border-radius:9px;background:transparent;color:var(--muted);
+      font-family:var(--mono);font-size:10px;letter-spacing:.08em;white-space:nowrap;
+      transition:background .18s,color .18s;
+    }
+    .feed-tab:hover{color:var(--text)}
+    .feed-tab.active{background:var(--acid);color:#08090a;font-weight:800}
+    .feed-badge{
+      min-width:18px;padding:2px 5px;border-radius:999px;background:rgba(200,255,77,.1);
+      color:var(--acid);font-family:var(--mono);font-size:8px;font-weight:700;text-align:center;
+    }
+    .feed-tab.active .feed-badge{background:#08090a;color:var(--acid)}
+    .feed-badge[hidden]{display:none}
+
+    /* OracleWatch */
+    .uma-summary{
+      display:grid;grid-template-columns:repeat(4,1fr);margin-bottom:14px;
+      border:1px solid var(--line);border-radius:13px;background:#0a0b0d;overflow:hidden;
+    }
+    .uma-stat{padding:12px 14px;border-right:1px solid var(--line)}
+    .uma-stat:last-child{border-right:0}
+    .uma-stat b{display:block;font-family:var(--serif);font-size:24px;font-weight:400;line-height:1.1}
+    .uma-stat span{display:block;margin-top:4px;font-family:var(--mono);font-size:8px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted)}
+    .uma-card{
+      position:relative;padding:19px 20px 17px;border:1px solid var(--line);border-radius:15px;
+      background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,.006));
+      transition:border-color .18s,transform .18s,background .18s;
+    }
+    .uma-card:hover{border-color:#3a3d43;transform:translateY(-1px);background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.008))}
+    .uma-card.disputed{border-color:rgba(255,107,107,.24)}
+    .uma-card.proposed{border-color:rgba(77,216,255,.22)}
+    .uma-card.disputed::before,
+    .uma-card.proposed::before{
+      content:"";position:absolute;left:0;top:17px;bottom:17px;width:2px;border-radius:2px;
+    }
+    .uma-card.disputed::before{background:var(--amber)}
+    .uma-card.proposed::before{background:#4dd8ff}
+    .uma-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .uma-status{
+      display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;border-radius:5px;
+      border:1px solid var(--line);font-family:var(--mono);font-size:8px;font-weight:700;letter-spacing:.12em;
+    }
+    .uma-status.disputed{color:var(--amber);border-color:rgba(255,179,71,.42);background:rgba(255,179,71,.08)}
+    .uma-status.proposed{color:#4dd8ff;border-color:rgba(77,216,255,.36);background:rgba(77,216,255,.06)}
+    .uma-rounds{font-family:var(--mono);font-size:9px;color:var(--muted)}
+    .uma-score{margin-left:auto;display:flex;align-items:baseline;gap:3px}
+    .uma-score b{font-family:var(--serif);font-size:34px;font-weight:400;line-height:1;letter-spacing:-.04em}
+    .uma-score span{font-family:var(--mono);font-size:9px;color:var(--muted-2)}
+    .uma-card h3{
+      margin:11px 0 0;font-family:var(--serif);font-size:20px;font-weight:400;line-height:1.32;
+      letter-spacing:-.01em;
+    }
+    .uma-card h3 a{text-decoration:none;color:inherit}
+    .uma-card h3 a:hover{color:var(--acid)}
+    .uma-metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:13px}
+    .uma-metrics div{padding:8px 9px;border:1px solid var(--line-soft);border-radius:8px;background:#0a0b0d;min-width:0}
+    .uma-metrics span{display:block;font-family:var(--mono);font-size:7px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .uma-metrics b{display:block;margin-top:3px;font-family:var(--mono);font-size:11px;font-weight:500;color:#d8d5cc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .uma-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:11px;font-family:var(--mono);font-size:9px;color:var(--muted-2)}
+    .uma-foot a{color:#8d9197;text-decoration:none;border-bottom:1px dotted #4a4d53}
+    .uma-foot a:hover{color:var(--acid)}
+    .uma-upsell{
+      display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+      margin-top:14px;padding:14px 16px;border:1px dashed rgba(200,255,77,.26);border-radius:12px;
+      background:rgba(200,255,77,.025);font-size:11px;line-height:1.55;color:var(--muted);
+    }
+    .uma-upsell .btn{min-height:34px;padding:0 12px;font-size:9px}
 
     /* pro filters */
     .pro-filters{
@@ -403,6 +478,11 @@
       .side{grid-template-columns:1fr}
       .pro-filters{grid-template-columns:1fr 1fr}
       .pro-filters .wide{grid-column:1/-1}
+      .uma-summary{grid-template-columns:1fr 1fr}
+      .uma-stat:nth-child(2){border-right:0}
+      .uma-stat:nth-child(-n+2){border-bottom:1px solid var(--line)}
+      .uma-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+      .uma-score b{font-size:30px}
       .modal{padding:20px;border-radius:18px}
       .modal-plans{grid-template-columns:1fr}
       .alert-grid,.alert-actions{grid-template-columns:1fr}
@@ -438,7 +518,8 @@
       <p class="lede">
         Sharp scans live Polymarket trades and surfaces <strong>whale prints</strong>,
         <strong>multi-wallet convergence</strong>, liquidity shocks, longshot snipes, and
-        near-expiry sweeps — ranked by a deterministic 0–100 sharpScore.
+        near-expiry sweeps — ranked by a deterministic 0–100 sharpScore. OracleWatch adds
+        live <strong>UMA disputes</strong> and 2-hour challenge-window intelligence.
       </p>
       <div class="hero-actions">
         <a class="btn primary" href="#feed">See live signals</a>
@@ -456,38 +537,77 @@
     </section>
 
     <div class="layout wrap">
-      <section class="feed" id="feed" aria-labelledby="feed-title">
-        <div class="feed-head">
-          <div>
-            <h2 id="feed-title">Sharp feed</h2>
-            <p id="feed-sub">Top headline signals · wallets masked on free tier</p>
+      <section class="feed" id="feed" aria-label="Sharp live feeds">
+        <div class="feed-switcher" role="tablist" aria-label="Sharp feed source">
+          <button type="button" class="feed-tab active" id="tab-whale" data-feed-tab="whale" role="tab" aria-selected="true" aria-controls="panel-whale">Whale Radar</button>
+          <button type="button" class="feed-tab" id="tab-uma" data-feed-tab="uma" role="tab" aria-selected="false" aria-controls="panel-uma">OracleWatch (UMA) <span class="feed-badge" id="uma-badge" hidden>0</span></button>
+        </div>
+
+        <div id="panel-whale" role="tabpanel" aria-labelledby="tab-whale">
+          <div class="feed-head">
+            <div>
+              <h2 id="feed-title">Sharp feed</h2>
+              <p id="feed-sub">Top headline signals · wallets masked on free tier</p>
+            </div>
+            <div class="feed-controls">
+              <span class="status" id="status">Connecting…</span>
+              <button class="icon-btn" data-action="refresh" title="Refresh feed" aria-label="Refresh feed">↻</button>
+            </div>
           </div>
-          <div class="feed-controls">
-            <span class="status" id="status">Connecting…</span>
-            <button class="icon-btn" data-action="refresh" title="Refresh feed" aria-label="Refresh feed">↻</button>
+
+          <div class="pro-filters" id="pro-filters" hidden>
+            <div>
+              <label for="min-usd">Min USD</label>
+              <input id="min-usd" type="number" min="0" step="100" placeholder="0">
+            </div>
+            <div>
+              <label for="min-score">Min score</label>
+              <input id="min-score" type="number" min="0" max="100" step="1" placeholder="0">
+            </div>
+            <div class="wide">
+              <label for="query">Market search</label>
+              <input id="query" type="search" placeholder="bitcoin, election, CS2…">
+            </div>
+            <button class="btn ghost" data-action="download-csv">CSV</button>
+          </div>
+
+          <div class="signals" id="signals" aria-live="polite">
+            <div class="empty">
+              <strong>Scanning the order flow.</strong>
+              <p>Live whale and cluster signals are loading from Polymarket.</p>
+            </div>
           </div>
         </div>
 
-        <div class="pro-filters" id="pro-filters" hidden>
-          <div>
-            <label for="min-usd">Min USD</label>
-            <input id="min-usd" type="number" min="0" step="100" placeholder="0">
+        <div id="panel-uma" role="tabpanel" aria-labelledby="tab-uma" hidden>
+          <div class="feed-head">
+            <div>
+              <h2 id="uma-title">OracleWatch</h2>
+              <p id="uma-sub">Live UMA disputes &amp; 2-hour challenge windows · read-only</p>
+            </div>
+            <div class="feed-controls">
+              <span class="status" id="uma-status">Connecting…</span>
+              <button class="icon-btn" data-action="refresh-uma" title="Refresh OracleWatch" aria-label="Refresh OracleWatch">↻</button>
+            </div>
           </div>
-          <div>
-            <label for="min-score">Min score</label>
-            <input id="min-score" type="number" min="0" max="100" step="1" placeholder="0">
-          </div>
-          <div class="wide">
-            <label for="query">Market search</label>
-            <input id="query" type="search" placeholder="bitcoin, election, CS2…">
-          </div>
-          <button class="btn ghost" data-action="download-csv">CSV</button>
-        </div>
 
-        <div class="signals" id="signals" aria-live="polite">
-          <div class="empty">
-            <strong>Scanning the order flow.</strong>
-            <p>Live whale and cluster signals are loading from Polymarket.</p>
+          <div class="uma-summary" id="uma-summary">
+            <div class="uma-stat"><b>—</b><span>Disputed</span></div>
+            <div class="uma-stat"><b>—</b><span>Proposed</span></div>
+            <div class="uma-stat"><b>—</b><span>Total volume</span></div>
+            <div class="uma-stat"><b>—</b><span>High tension</span></div>
+          </div>
+
+          <div class="signals" id="uma-list" aria-live="polite">
+            <div class="empty">
+              <strong>Scanning the oracle.</strong>
+              <p>Live UMA disputes and proposed resolutions are loading from Polymarket.</p>
+            </div>
+          </div>
+
+          <div class="uma-upsell" id="uma-upsell">
+            <span>Unlock all 50 UMA disputes, CSV export &amp; instant Discord/Telegram dispute alerts with Pro.</span>
+            <button class="btn primary" type="button" data-action="open-pro">Unlock Pro — from $5</button>
           </div>
         </div>
       </section>
@@ -527,6 +647,7 @@
               <ul class="alerts-preview-list">
                 <li>Rich Discord Embeds (unlimited servers)</li>
                 <li>Telegram HTML cards with full Pro wallets</li>
+                <li>UMA dispute &amp; 2-hour challenge alerts</li>
                 <li>Custom sharpScore, min USD &amp; market filters</li>
               </ul>
               <button class="btn ghost" type="button" data-action="open-pro" style="margin-top:4px;min-height:36px;font-size:9px">Unlock Pro for push alerts</button>
@@ -537,6 +658,10 @@
               <label class="alert-toggle">
                 <input id="alert-enabled" type="checkbox" checked>
                 <span>Enable real-time push alerts</span>
+              </label>
+              <label class="alert-toggle">
+                <input id="alert-uma" type="checkbox" checked>
+                <span>Include OracleWatch UMA dispute alerts</span>
               </label>
               <div class="alert-field">
                 <label for="alert-discord">Discord Webhook URL</label>
@@ -593,6 +718,7 @@
           <div class="source-list">
             <div class="source"><span>Trade tape</span><b>data-api.polymarket.com</b></div>
             <div class="source"><span>Market context</span><b>gamma-api.polymarket.com</b></div>
+            <div class="source"><span>UMA oracle</span><b>gamma-api · disputed/proposed</b></div>
             <div class="source"><span>Base settlement</span><b>USDC · ERC-20</b></div>
             <div class="source"><span>Solana settlement</span><b>USDC · SPL</b></div>
           </div>
@@ -707,6 +833,9 @@
         loading: false,
         timer: null,
         pendingKey: "",
+        feedTab: "whale",
+        disputes: null,
+        disputesLoading: false,
         filters: { minUsd: "", minScore: "", query: "" }
       };
 
@@ -821,6 +950,128 @@
             "<small>SHARP SCORE</small>" +
           "</div>" +
         "</article>";
+      }
+
+      function shortDate(value) {
+        if (!value) return "—";
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return "—";
+        return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      }
+
+      function odds(price) {
+        return (Number(price || 0) * 100).toFixed(1) + "%";
+      }
+
+      function umaCard(market) {
+        const status = market.status === "disputed" ? "disputed" : "proposed";
+        const flags = (market.flags || []).map((flag) => {
+          const hot = flag === "ACTIVE_DISPUTE" || flag === "MULTI_ROUND_DISPUTE" ? " hot" : "";
+          const cool = flag === "CHALLENGE_WINDOW_SPREAD" ? " cluster" : "";
+          return '<span class="flag' + hot + cool + '">' + esc(flag.replaceAll("_", " ")) + "</span>";
+        }).join("");
+        const resolution = market.resolutionSource
+          ? (/^https?:\/\//i.test(market.resolutionSource)
+              ? '<a href="' + esc(market.resolutionSource) + '" target="_blank" rel="noopener">' +
+                esc(market.resolutionSource.length > 52 ? market.resolutionSource.slice(0, 52) + "…" : market.resolutionSource) +
+                "</a>"
+              : esc(market.resolutionSource))
+          : "Resolution source n/a";
+        const url = market.url || (market.slug ? "https://polymarket.com/event/" + encodeURIComponent(market.slug) : "https://polymarket.com/");
+        const bond = market.umaBond === null || market.umaBond === undefined ? "—" : usd(market.umaBond);
+
+        return '<article class="uma-card ' + status + '">' +
+          '<div class="uma-top">' +
+            '<span class="uma-status ' + status + '">' + esc(status.toUpperCase()) + "</span>" +
+            '<span class="uma-rounds">' + Number(market.disputeRounds || 0) + " dispute round(s) · " +
+              Number(market.proposalCount || 0) + " proposal(s)</span>" +
+            '<span class="uma-score"><b>' + Number(market.disputeScore || 0) + "</b><span>/100</span></span>" +
+          "</div>" +
+          '<h3><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(market.question) + "</a></h3>" +
+          '<div class="uma-metrics">' +
+            "<div><span>YES</span><b>" + odds(market.yesPrice) + "</b></div>" +
+            "<div><span>NO</span><b>" + odds(market.noPrice) + "</b></div>" +
+            "<div><span>Challenge %</span><b>" + Number(market.challengeSpreadPct || 0).toFixed(2) + "%</b></div>" +
+            "<div><span>Volume</span><b>" + usd(market.volumeUsd) + "</b></div>" +
+            "<div><span>Liquidity</span><b>" + usd(market.liquidityUsd) + "</b></div>" +
+            "<div><span>UMA bond</span><b>" + bond + "</b></div>" +
+          "</div>" +
+          '<div class="flags">' + flags + "</div>" +
+          '<div class="uma-foot"><span>' + resolution + "</span><span>Updated " + shortDate(market.updatedAt) + "</span></div>" +
+        "</article>";
+      }
+
+      function renderDisputes(data) {
+        state.disputes = data;
+        const summary = data.summary || {};
+        const opportunities = Array.isArray(data.opportunities) ? data.opportunities : [];
+        const disputedCount = Number(summary.disputedCount || 0);
+        const badge = $("#uma-badge");
+        if (badge) {
+          badge.textContent = String(disputedCount);
+          badge.hidden = disputedCount <= 0;
+        }
+        $("#uma-summary").innerHTML =
+          '<div class="uma-stat"><b>' + disputedCount + "</b><span>Disputed</span></div>" +
+          '<div class="uma-stat"><b>' + Number(summary.proposedCount || 0) + "</b><span>Proposed</span></div>" +
+          '<div class="uma-stat"><b>' + usd(summary.totalVolumeUsd) + "</b><span>Total volume</span></div>" +
+          '<div class="uma-stat"><b>' + Number(summary.highTensionCount || 0) + "</b><span>High tension</span></div>";
+        $("#uma-upsell").hidden = data.tier !== "free";
+        $("#uma-status").textContent = "Live · " + opportunities.length + " of " + Number(summary.available || opportunities.length) + " UMA markets";
+
+        if (!opportunities.length) {
+          $("#uma-list").innerHTML =
+            '<div class="empty"><strong>The oracle is quiet.</strong>' +
+            "<p>No UMA disputes or proposed resolutions cleared the current scan. OracleWatch refreshes automatically.</p></div>";
+          return;
+        }
+        $("#uma-list").innerHTML = opportunities.map(umaCard).join("");
+      }
+
+      function renderDisputesError(message) {
+        $("#uma-status").textContent = "OracleWatch unavailable";
+        $("#uma-list").innerHTML =
+          '<div class="empty"><strong>OracleWatch is temporarily unavailable.</strong>' +
+          "<p>" + esc(message || "Could not reach Polymarket UMA data.") + "</p>" +
+          '<button class="btn ghost" data-action="refresh-uma">Retry</button></div>';
+      }
+
+      async function loadDisputes() {
+        if (state.disputesLoading) return;
+        state.disputesLoading = true;
+        if (state.feedTab === "uma") $("#uma-status").textContent = "Scanning UMA oracle…";
+        try {
+          const params = new URLSearchParams();
+          if (state.key) params.set("limit", "50");
+          const query = params.toString();
+          const data = await api("/api/disputes" + (query ? "?" + query : ""), {
+            headers: state.key ? { authorization: "Bearer " + state.key } : {}
+          });
+          renderDisputes(data);
+        } catch (error) {
+          if (state.key && (error.status === 401 || error.status === 403)) {
+            state.key = "";
+            clearStoredKey();
+            $("#pro-chip").classList.remove("on");
+            state.disputesLoading = false;
+            return loadDisputes();
+          }
+          renderDisputesError(error.message);
+        } finally {
+          state.disputesLoading = false;
+        }
+      }
+
+      function setFeedTab(tab) {
+        state.feedTab = tab === "uma" ? "uma" : "whale";
+        $$(".feed-tab").forEach((button) => {
+          const active = button.dataset.feedTab === state.feedTab;
+          button.classList.toggle("active", active);
+          button.setAttribute("aria-selected", String(active));
+        });
+        $("#panel-whale").hidden = state.feedTab !== "whale";
+        $("#panel-uma").hidden = state.feedTab !== "uma";
+        if (state.feedTab === "uma") loadDisputes();
       }
 
       function render(data) {
@@ -1027,6 +1278,7 @@
             $("#alert-score-val").textContent = String(cfg.minScore ?? 70);
             $("#alert-min-usd").value = String(cfg.minUsd ?? 5000);
             $("#alert-query").value = cfg.query || "";
+            $("#alert-uma").checked = cfg.umaAlerts !== false;
             $("#alert-delete-btn").hidden = false;
             setAlertStatus(
               (cfg.enabled === false ? "Paused" : "Active") + " · storage: " + (data.storage || "memory"),
@@ -1060,6 +1312,7 @@
             minScore: Number($("#alert-score").value || 70),
             minUsd: Number($("#alert-min-usd").value || 0),
             query: $("#alert-query").value.trim(),
+            umaAlerts: $("#alert-uma").checked,
             enabled: $("#alert-enabled").checked
           };
           const data = await api("/api/pro/alerts", {
@@ -1183,9 +1436,13 @@
       }
 
       document.addEventListener("click", (event) => {
-        const target = event.target.closest("[data-action], [data-plan], [data-chain]");
+        const target = event.target.closest("[data-action], [data-plan], [data-chain], [data-feed-tab]");
         if (!target) return;
 
+        if (target.dataset.feedTab) {
+          setFeedTab(target.dataset.feedTab);
+          return;
+        }
         if (target.dataset.plan) {
           $$(".modal-plan").forEach((plan) => plan.classList.toggle("selected", plan === target));
           return;
@@ -1199,6 +1456,7 @@
         if (action === "open-pro") openModal();
         else if (action === "close-modal") closeModal();
         else if (action === "refresh") load();
+        else if (action === "refresh-uma") loadDisputes();
         else if (action === "retry") load();
         else if (action === "activate") activate();
         else if (action === "copy") copyText(target.dataset.copy || "");
@@ -1225,13 +1483,17 @@
       });
 
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") load();
+        if (document.visibilityState !== "visible") return;
+        if (state.feedTab === "uma") loadDisputes();
+        else load();
       });
 
       function schedule() {
         clearInterval(state.timer);
         state.timer = setInterval(() => {
-          if (document.visibilityState === "visible") load();
+          if (document.visibilityState !== "visible") return;
+          if (state.feedTab === "uma") loadDisputes();
+          else load();
         }, 30000);
       }
 
@@ -1241,6 +1503,7 @@
         $("#signout-btn").hidden = !state.key;
         syncAlertsVisibility();
         load();
+        loadDisputes();
         if (state.key) loadAlertsConfig();
         schedule();
       }

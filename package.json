@@ -1,9 +1,9 @@
 {
   "name": "sharp",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "Sharp — prediction-market sharp-move, whale-cluster, and real-time Discord/Telegram push alerts API + MCP + dashboard. Zero runtime dependencies.",
+  "description": "Sharp — prediction-market sharp-move, whale-cluster, UMA OracleWatch, and real-time Discord/Telegram push alerts API + MCP + dashboard. Zero runtime dependencies.",
   "bin": {
     "sharp-radar-mcp": "./bin/sharp-radar-mcp.mjs"
   },

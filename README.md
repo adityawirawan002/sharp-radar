@@ -2,7 +2,7 @@
 
 [![sharp-radar MCP server](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar)
 
-**Prediction-market sharp-move, whale-cluster, and real-time Discord/Telegram push alerts SaaS (v2.0.0).**
+**Prediction-market sharp-move, whale-cluster, UMA OracleWatch, and real-time Discord/Telegram push alerts SaaS (v2.1.0).**
 
 Live production instance: **https://sharp.monis.dpdns.org** (MCP: `https://sharp.monis.dpdns.org/mcp`)
 
@@ -32,12 +32,45 @@ Cursor, Windsurf, Cline, and Codex. See the listing on
 - **Cluster breakdowns** — full wallet list, per-wallet notional, trade count, average
   price, first/last timestamps (Pro tier).
 
+## OracleWatch (UMA) — v2.1.0
+
+OracleWatch tracks the live Polymarket UMA Optimistic Oracle state:
+
+```
+GET https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=disputed&order=volume24hr&ascending=false
+GET https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=proposed&order=volume24hr&ascending=false
+```
+
+Both endpoints are public, read-only, and fetched in parallel with a 30-second in-isolate
+cache and `User-Agent: Sharp/2.1 (+https://sharp.monis.dpdns.org)`. The parser safely
+decodes JSON-string fields (`umaResolutionStatuses`, `outcomePrices`, `outcomes`) and
+counts `disputeRounds` / `proposalCount`.
+
+Deterministic metrics:
+
+- `yesPrice`, `noPrice`, `dominantPrice = max(yesPrice, noPrice)`.
+- `challengeSpreadPct`:
+  - `proposed`: `round((1 - dominantPrice) * 100, 2)` — the implied edge still on the
+    orderbook during the 2-hour challenge window.
+  - `disputed`: `round(min(yesPrice, noPrice) * 100, 2)` — contested uncertainty %.
+- `disputeScore` (0–100 integer): status weight (`disputed` 35 / `proposed` 18), dispute
+  rounds (7 each, capped at 4), log-scaled volume (up to 17), liquidity (up to 8), and
+  active price tension (up to 12).
+- Flags: `ACTIVE_DISPUTE`, `MULTI_ROUND_DISPUTE` (rounds ≥ 3), `CHALLENGE_WINDOW_SPREAD`
+  (proposed & spread ≥ 2%), `HIGH_VOLUME` (volume ≥ $100k), `CONTESTED_BOOK`
+  (dominantPrice ≤ 0.90).
+
+The dashboard adds a **Whale Radar | OracleWatch (UMA)** feed switcher with a live badge
+count, disputed/proposed pills, YES/NO odds, challenge spread, dispute rounds, volume,
+liquidity, UMA bond, resolution-source link, and a Pro upsell footer.
+
 ## Tiers
 
 | Tier | What you get | Price |
 |---|---|---|
 | Free | `GET /api/signals` — top 8 headline signals, wallet addresses masked, tx hashes hidden, no cluster breakdowns | $0 |
-| 7-Day Pass | `GET /api/pro/signals` + `POST /mcp` + **Real-Time Discord Webhook & Telegram Push Alerts** (`/api/pro/alerts`) — up to 50 signals, full wallets, tx hashes, filters, CSV | **5 USDC / 7 days** |
+| Free | `GET /api/disputes` — top 8 UMA disputes/proposals + full aggregate summary; `get_uma_disputes` MCP tool | $0 |
+| 7-Day Pass | `GET /api/pro/signals` + `POST /mcp` + **Real-Time Discord Webhook & Telegram Push Alerts** (`/api/pro/alerts`) — up to 50 signals, full wallets, tx hashes, filters, CSV; up to 50 UMA disputes with filters/CSV | **5 USDC / 7 days** |
 | Pro 30 | Same, for a full month | **15 USDC / 30 days** |
 
 Keys are stateless HMAC-SHA256 bearer tokens. Alert subscriptions are keyed deterministically by
@@ -52,12 +85,13 @@ account table required.
 | `GET` | `/api/health` | Service/config health (`version`, `storage: "kv" \| "memory"`, alerts cron status) |
 | `GET` | `/api/signals` | Free headline feed (8 rows, wallets masked) |
 | `GET` | `/api/pro/signals` | Pro feed (Bearer key; 50 rows, full wallets, filters, CSV) |
+| `GET` | `/api/disputes` | OracleWatch UMA disputes/proposals; free top 8 + summary, Pro 50 rows with `status`, `min_volume`, `min_spread`, CSV |
 | `GET` | `/api/pro/alerts` | Fetch current Pro Discord Webhook / Telegram alert config |
 | `POST` | `/api/pro/alerts` | Register/update Discord Webhook & Telegram push alerts (strict SSRF validation) |
 | `DELETE` | `/api/pro/alerts` | Remove Pro push alert subscription |
 | `POST` | `/api/pro/alerts/test` | Send a live formatted test alert (Discord Embed or Telegram HTML card) |
 | `POST` | `/api/activate` | Verify a Base/Solana USDC transfer and issue a signed key (idempotent KV replay protection) |
-| `POST` | `/mcp` | MCP 2025-03-26 JSON-RPC: `get_sharp_signals`, `get_pro_signals` |
+| `POST` | `/mcp` | MCP 2025-03-26 JSON-RPC: `get_sharp_signals`, `get_uma_disputes`, `get_pro_signals` |
 | `GET` | `/openapi.json` | OpenAPI 3.1 |
 | `GET` | `/llms.txt` | Agent-readable API/pricing summary |
 | `GET` | `/robots.txt`, `/sitemap.xml` | SEO |
@@ -213,6 +247,24 @@ curl -sS "https://sharp.monis.dpdns.org/api/pro/signals?format=csv&minScore=60" 
   -H "Authorization: Bearer sharp_..." -o sharp-signals.csv
 ```
 
+### OracleWatch
+
+Free tier — top 8 UMA disputes/proposals plus the full aggregate summary:
+
+```bash
+curl -sS https://sharp.monis.dpdns.org/api/disputes | jq '.summary, .opportunities[0]'
+```
+
+Pro tier — up to 50, filterable, CSV:
+
+```bash
+curl -sS "https://sharp.monis.dpdns.org/api/disputes?status=disputed&min_volume=100000&min_spread=2&limit=50" \
+  -H "Authorization: Bearer sharp_..." | jq '.summary, .opportunities[0]'
+
+curl -sS "https://sharp.monis.dpdns.org/api/disputes?status=all&format=csv" \
+  -H "Authorization: Bearer sharp_..." -o sharp-disputes.csv
+```
+
 ### MCP
 
 Free preview works without auth:
@@ -230,6 +282,14 @@ curl -sS -X POST https://sharp.monis.dpdns.org/mcp \
   -H "content-type: application/json" \
   -H "Authorization: Bearer sharp_..." \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_pro_signals","arguments":{"minUsd":5000,"limit":20}}}'
+```
+
+Free OracleWatch tool:
+
+```bash
+curl -sS -X POST https://sharp.monis.dpdns.org/mcp \
+  -H "content-type: application/json" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_uma_disputes","arguments":{"status":"proposed","limit":8,"min_volume":25000}}}'
 ```
 
 MCP client config:
@@ -253,6 +313,7 @@ For local stdio MCP hosts (Claude Desktop, Cursor, Windsurf, Cline, Codex):
 ```bash
 node ./bin/sharp-radar-mcp.mjs --help
 node ./bin/sharp-radar-mcp.mjs --signals --limit 5
+node ./bin/sharp-radar-mcp.mjs --disputes --status disputed --limit 8
 SHARP_PRO_KEY="sharp_..." node ./bin/sharp-radar-mcp.mjs --stdio
 ```
 
@@ -277,6 +338,11 @@ in `SHARP_KV` (`seen:<id>`, 6h TTL), dispatches rich Discord Embeds / Telegram H
 unexpired Pro subscribers, and (when `SHARP_TG_BOT_TOKEN` + `PUBLIC_TG_CHANNEL_ID` are set)
 posts at most 1 masked `sharpScore >= 72` headline alert per 60 minutes to the public alpha channel.
 
+The same Cron tick scans OracleWatch and dispatches deduped UMA alerts (`uma:seen:<id>:<status>:<rounds>`,
+6h TTL) to Pro subscribers with UMA alerts enabled (default on; set `"umaAlerts": false` to opt out):
+`disputed` markets with `volumeNum >= 100000`, or `proposed` markets with
+`challengeSpreadPct >= 5` and `volumeNum >= 25000`.
+
 ## Build and test
 
 ```bash
@@ -284,7 +350,7 @@ cd /home/kkali/Pictures/moni/work/passive/sharp
 npm test
 ```
 
-The test script builds `dist/worker.mjs` and runs **26 tests**. On this Node 24 host the
+The test script builds `dist/worker.mjs` and runs **33 tests**. On this Node 24 host the
 live smoke test needs IPv4-first DNS; the npm script sets:
 
 ```
@@ -299,7 +365,7 @@ npm run live-preview          # read-only live Polymarket probe, prints top sign
 npm run preview               # local Worker at http://127.0.0.1:8787
 ```
 
-Current build: **~148 KiB**, zero runtime dependencies,
+Current build: **~190.5 KiB**, zero runtime dependencies,
 `exportsFetch: true`, `exportsScheduled: true`, well under the 500 KB cap.
 
 ### Test coverage
@@ -319,6 +385,10 @@ Current build: **~148 KiB**, zero runtime dependencies,
 - `POST /api/pro/alerts/test` Discord rich embed payload & HTTP status verification.
 - `scheduled()` cron handler: active Pro dispatch, 6h dedup on 2nd run, expired Pro key skip, and 60-min public Telegram alpha funnel rate limit with masked wallet + CTA.
 - MCP initialize, tools/list, free tool, Pro tool auth.
+- OracleWatch UMA parsing, `disputeScore` / `challengeSpreadPct`, and flags.
+- `/api/disputes` free vs Pro gating, `status` / `min_volume` / `min_spread` filters, CSV.
+- MCP `get_uma_disputes` free tool.
+- Cron UMA dedup alerts and alert-worthy disputed/proposed thresholds.
 - `/openapi.json`, `/llms.txt`, `/robots.txt`, `/sitemap.xml`, `/server.json`, `/`.
 - Live read-only Polymarket smoke: real trades + markets → real signals.
 
@@ -381,12 +451,13 @@ npx wrangler tail sharp
 
 ```
 src/worker.mjs      zero-dependency Worker: ingestion, signal engine, auth,
-                    activation verifiers, push alerts + cron, MCP, OpenAPI/llms/SEO
+                    OracleWatch UMA engine, activation verifiers, push alerts + cron,
+                    MCP, OpenAPI/llms/SEO
 src/page.html       dashboard + Pro Push Alerts UI (inline CSS/JS, no external assets)
 bin/sharp-radar-mcp.mjs  zero-dependency stdio MCP bridge & CLI
 scripts/build.mjs   inlines page.html into dist/worker.mjs, verifies no imports,
                     writes dist/manifest.json (bytes, sha256, exportsFetch, exportsScheduled)
-test/sharp.test.mjs node:test suite (26 tests, including a live smoke)
+test/sharp.test.mjs node:test suite (33 tests, including a live smoke)
 ```
 
 Runtime flow:
@@ -395,7 +466,9 @@ Runtime flow:
 2. Join by condition id; enrich unknown conditions in one batch.
 3. Normalize, cluster, flag, and score.
 4. Cache the snapshot in-isolate for 25 seconds.
-5. Serve free/pro JSON, CSV, MCP, and the dashboard from the same Worker.
+5. Fetch disputed + proposed UMA markets in parallel, normalize metrics/flags, and cache
+   OracleWatch for 30 seconds.
+6. Serve free/pro JSON, CSV, MCP, and the dashboard from the same Worker.
 
 No D1, no Durable Objects, no external npm packages, no build framework.
 

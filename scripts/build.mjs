@@ -41,7 +41,7 @@ await writeFile(join(root, "dist/worker.mjs"), bytes);
 
 const manifest = {
   name: "sharp",
-  version: "2.0.0",
+  version: "2.1.0",
   builtAt: new Date().toISOString(),
   bytes: bytes.length,
   kib: Number((bytes.length / 1024).toFixed(1)),

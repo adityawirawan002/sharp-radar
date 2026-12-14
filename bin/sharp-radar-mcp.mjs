@@ -15,7 +15,7 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
   if (current < 5000) net.setDefaultAutoSelectFamilyAttemptTimeout(5000);
 }
 
-export const VERSION = "2.0.0";
+export const VERSION = "2.1.0";
 export const DEFAULT_ENDPOINT = "https://sharp.monis.dpdns.org/mcp";
 export const DEFAULT_TIMEOUT_MS = 20000;
 
@@ -260,6 +260,7 @@ export function parseCliArgs(argv = [], env = process.env) {
     version: false,
     stdio: false,
     signals: false,
+    disputes: false,
     json: false,
     proKey: String(env?.SHARP_PRO_KEY || "").trim(),
     proKeyExplicit: false,
@@ -270,6 +271,8 @@ export function parseCliArgs(argv = [], env = process.env) {
     query: undefined,
     kind: undefined,
     flag: undefined,
+    status: undefined,
+    minVolume: undefined,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -282,6 +285,8 @@ export function parseCliArgs(argv = [], env = process.env) {
       opts.stdio = true;
     } else if (arg === "--signals") {
       opts.signals = true;
+    } else if (arg === "--disputes") {
+      opts.disputes = true;
     } else if (arg === "--json") {
       opts.json = true;
     } else if (arg === "--pro-key" || arg.startsWith("--pro-key=")) {
@@ -320,6 +325,17 @@ export function parseCliArgs(argv = [], env = process.env) {
       const val = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
       if (!val) throw new Error("--flag requires a flag name");
       opts.flag = val;
+    } else if (arg === "--status" || arg.startsWith("--status=")) {
+      const val = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
+      if (val !== "all" && val !== "disputed" && val !== "proposed") {
+        throw new Error("--status must be 'all', 'disputed', or 'proposed'");
+      }
+      opts.status = val;
+    } else if (arg === "--min-volume" || arg.startsWith("--min-volume=")) {
+      const val = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : argv[++i];
+      const num = Number(val);
+      if (!Number.isFinite(num) || num < 0) throw new Error("--min-volume must be a non-negative number");
+      opts.minVolume = num;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -335,10 +351,12 @@ export function formatHelp() {
     "Usage:",
     "  sharp-radar-mcp                         Start MCP stdio server (for Claude Desktop, Cursor, Windsurf, Cline, Codex)",
     "  sharp-radar-mcp --signals [options]     Fetch live Polymarket sharp-move & whale-cluster signals",
+    "  sharp-radar-mcp --disputes [options]    Fetch live OracleWatch UMA disputes & 2-hour challenge windows",
     "  sharp-radar-mcp --pro-key <key>         Use a Sharp Pro key (Authorization: Bearer <key>)",
     "",
     "Options:",
     "  --signals               Fetch live signals from Sharp MCP and print them",
+    "  --disputes              Fetch live UMA disputes from Sharp MCP and print them",
     "  --pro-key <key>         Sharp Pro key (or set SHARP_PRO_KEY env var)",
     "  --limit <n>             Max signals (free: 1-8, pro: 1-50)",
     "  --min-usd <n>           Pro filter: minimum USD notional",
@@ -346,6 +364,8 @@ export function formatHelp() {
     "  --query <text>          Pro filter: market question/slug substring",
     "  --kind <trade|cluster>  Pro filter: signal kind",
     "  --flag <name>           Pro filter: CONVICTION_WHALE, WALLET_CLUSTER, LIQUIDITY_SHOCK, etc.",
+    "  --status <all|disputed|proposed>  OracleWatch filter: UMA resolution status",
+    "  --min-volume <n>        OracleWatch filter: minimum market volume in USD",
     "  --json                  Output raw JSON payload in CLI mode",
     "  --stdio                 Force MCP stdio bridge mode",
     `  --endpoint <url>        Override MCP endpoint (default: ${DEFAULT_ENDPOINT})`,
@@ -386,6 +406,34 @@ export function formatSignalsText(payload) {
     lines.push(`${idx + 1}. [score ${score}] ${usd} ${side}${price}${flags}`);
     lines.push(`   ${s.question || s.market?.question || s.slug || s.conditionId}`);
     if (wallet) lines.push(`   wallet: ${wallet}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatDisputesText(payload) {
+  const summary = payload?.summary || {};
+  const opportunities = Array.isArray(payload?.opportunities) ? payload.opportunities : [];
+  const lines = [
+    `Sharp OracleWatch — ${opportunities.length} UMA opportunity(ies) | ${summary.disputedCount ?? 0} disputed | ${summary.proposedCount ?? 0} proposed | ${formatUsd(summary.totalVolumeUsd ?? 0)} volume | ${summary.highTensionCount ?? 0} high tension`
+  ];
+  if (!opportunities.length) {
+    lines.push("No matching UMA disputes or proposals in the current window.");
+    return lines.join("\n");
+  }
+  for (const [idx, market] of opportunities.entries()) {
+    const flags = Array.isArray(market.flags) && market.flags.length ? ` [${market.flags.join(", ")}]` : "";
+    lines.push(
+      `${idx + 1}. [${String(market.status || "").toUpperCase()}] [score ${market.disputeScore ?? "-"}/100] ${formatUsd(
+        market.volumeUsd ?? 0
+      )} volume · ${Number(market.challengeSpreadPct ?? 0).toFixed(2)}% spread · ${market.disputeRounds ?? 0} round(s)${flags}`
+    );
+    lines.push(`   ${market.question || market.slug || market.id}`);
+    lines.push(
+      `   YES ${Number(market.yesPrice ?? 0).toFixed(3)} / NO ${Number(market.noPrice ?? 0).toFixed(3)} · liquidity ${formatUsd(
+        market.liquidityUsd ?? 0
+      )} · UMA bond ${market.umaBond === null || market.umaBond === undefined ? "n/a" : formatUsd(market.umaBond)}`
+    );
+    if (market.url) lines.push(`   ${market.url}`);
   }
   return lines.join("\n");
 }
@@ -435,6 +483,44 @@ export async function fetchSignalsCli(opts, { fetchImpl = globalThis.fetch, time
   return payload;
 }
 
+export async function fetchDisputesCli(opts, { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const args = {};
+  if (opts.status !== undefined) args.status = opts.status;
+  if (opts.limit !== undefined) args.limit = opts.limit;
+  if (opts.minVolume !== undefined) args.min_volume = opts.minVolume;
+
+  const [rpcResponse] = await forwardJsonRpc(
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "get_uma_disputes", arguments: args },
+    },
+    { endpoint: opts.endpoint, fetchImpl, timeoutMs }
+  );
+
+  if (!rpcResponse) {
+    throw new Error("Empty response from Sharp MCP server");
+  }
+  if (rpcResponse.error) {
+    throw new Error(rpcResponse.error.message || `MCP error ${rpcResponse.error.code}`);
+  }
+  const result = rpcResponse.result || {};
+  let payload = result.structuredContent;
+  if (!payload && Array.isArray(result.content) && result.content[0]?.text) {
+    try {
+      payload = JSON.parse(result.content[0].text);
+    } catch {
+      payload = { text: result.content[0].text };
+    }
+  }
+  if (result.isError) {
+    const msg = payload?.error || payload?.message || result.content?.[0]?.text || "Sharp tool call returned an error";
+    throw new Error(String(msg));
+  }
+  return payload;
+}
+
 export async function runCli(argv = process.argv.slice(2), io = {}) {
   const input = io.input || process.stdin;
   const output = io.output || process.stdout;
@@ -457,6 +543,21 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   if (opts.version) {
     output.write(`${VERSION}\n`);
     return 0;
+  }
+
+  if (opts.disputes) {
+    try {
+      const payload = await fetchDisputesCli(opts, { fetchImpl });
+      if (opts.json) {
+        output.write(`${JSON.stringify(payload, null, 2)}\n`);
+      } else {
+        output.write(`${formatDisputesText(payload)}\n`);
+      }
+      return 0;
+    } catch (err) {
+      errorOutput.write(`Error: ${err.message}\n`);
+      return 1;
+    }
   }
 
   const runSignalsMode = opts.signals || (!opts.stdio && opts.proKeyExplicit && Boolean(input.isTTY));

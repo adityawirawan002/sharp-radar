@@ -10,6 +10,9 @@ import worker, {
   verifySolanaPayment,
   loadSnapshot,
   __resetSnapshotCache,
+  loadOracleWatch,
+  __resetOracleWatchCache,
+  normalizeDisputeMarket,
   __resetMemoryStore,
   formatDiscordEmbed,
   formatTelegramHtml
@@ -31,6 +34,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
   __resetSnapshotCache();
+  __resetOracleWatchCache();
   __resetMemoryStore();
 });
 
@@ -119,6 +123,64 @@ function mockPolymarket(trades, markets = []) {
     }
     if (url.includes("gamma-api.polymarket.com/markets")) {
       return responseJson(markets);
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+}
+
+function disputeMarket({
+  id = "1001",
+  slug = "uma-test-market",
+  question = "Will the UMA test market resolve YES?",
+  status = "disputed",
+  statuses,
+  yes = "0.272",
+  no = "0.728",
+  volume = 500000,
+  liquidity = 120000,
+  bond = "750",
+  reward = "150",
+  endDate = "2026-12-31T00:00:00Z",
+  updatedAt = "2026-12-13T12:00:00Z",
+  resolutionSource = "https://example.com/uma-resolution-source"
+} = {}) {
+  const defaultStatuses = status === "disputed"
+    ? ["proposed", "disputed"]
+    : ["proposed"];
+  return {
+    id,
+    slug,
+    question,
+    umaResolutionStatus: status,
+    umaResolutionStatuses: JSON.stringify(statuses || defaultStatuses),
+    umaBond: bond,
+    umaReward: reward,
+    outcomePrices: JSON.stringify([yes, no]),
+    outcomes: JSON.stringify(["Yes", "No"]),
+    volumeNum: volume,
+    liquidityNum: liquidity,
+    endDate,
+    updatedAt,
+    resolutionSource
+  };
+}
+
+function mockDisputes(disputed = [], proposed = [], options = {}) {
+  const { failDisputed = false, failProposed = false, onFetch = null } = options;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (onFetch) onFetch(url, init);
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      const parsed = new URL(url);
+      const status = parsed.searchParams.get("uma_resolution_status");
+      if (status === "disputed") {
+        if (failDisputed) return new Response("disputed upstream down", { status: 503 });
+        return responseJson(disputed);
+      }
+      if (status === "proposed") {
+        if (failProposed) return new Response("proposed upstream down", { status: 503 });
+        return responseJson(proposed);
+      }
     }
     throw new Error(`Unexpected fetch: ${url}`);
   };
@@ -327,6 +389,143 @@ test("scoreSignal is bounded and monotonic in notional", () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* OracleWatch (UMA)                                                   */
+/* ------------------------------------------------------------------ */
+
+test("OracleWatch parses UMA JSON-string fields and computes deterministic metrics", () => {
+  const disputed = normalizeDisputeMarket(
+    disputeMarket({
+      id: "d-1",
+      slug: "uma-disputed-market",
+      status: "disputed",
+      statuses: ["proposed", "disputed", "proposed", "disputed", "disputed"],
+      yes: "0.2",
+      no: "0.8",
+      volume: 250000,
+      liquidity: 50000
+    })
+  );
+  assert.ok(disputed);
+  assert.equal(disputed.status, "disputed");
+  assert.equal(disputed.disputeRounds, 3);
+  assert.equal(disputed.proposalCount, 2);
+  assert.equal(disputed.yesPrice, 0.2);
+  assert.equal(disputed.noPrice, 0.8);
+  assert.equal(disputed.dominantPrice, 0.8);
+  assert.equal(disputed.challengeSpreadPct, 20);
+  assert.equal(disputed.disputeScore, 74);
+  assert.deepEqual(disputed.flags, [
+    "ACTIVE_DISPUTE",
+    "MULTI_ROUND_DISPUTE",
+    "HIGH_VOLUME",
+    "CONTESTED_BOOK"
+  ]);
+  assert.equal(disputed.url, "https://polymarket.com/event/uma-disputed-market");
+
+  const proposed = normalizeDisputeMarket(
+    disputeMarket({
+      id: "p-1",
+      slug: "uma-proposed-market",
+      status: "proposed",
+      statuses: ["proposed"],
+      yes: "0.45",
+      no: "0.55",
+      volume: 30000,
+      liquidity: 20000
+    })
+  );
+  assert.ok(proposed);
+  assert.equal(proposed.disputeRounds, 0);
+  assert.equal(proposed.proposalCount, 1);
+  assert.equal(proposed.challengeSpreadPct, 45);
+  assert.equal(proposed.disputeScore, 39);
+  assert.deepEqual(proposed.flags, ["CHALLENGE_WINDOW_SPREAD", "CONTESTED_BOOK"]);
+
+  const malformed = normalizeDisputeMarket({
+    id: "bad-1",
+    slug: "bad-1",
+    question: "Malformed UMA fields",
+    umaResolutionStatus: "disputed",
+    umaResolutionStatuses: "not-json",
+    outcomePrices: "also-not-json",
+    outcomes: "nope",
+    volumeNum: "not-a-number",
+    liquidityNum: null
+  });
+  assert.ok(malformed);
+  assert.equal(malformed.disputeRounds, 1);
+  assert.equal(malformed.proposalCount, 0);
+  assert.equal(malformed.challengeSpreadPct, 0);
+  assert.ok(malformed.disputeScore >= 0 && malformed.disputeScore <= 100);
+});
+
+test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.1 User-Agent", async () => {
+  const startedUrls = [];
+  const seenHeaders = [];
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const fetchImpl = async (url, init) => {
+    startedUrls.push(String(url));
+    seenHeaders.push(init.headers);
+    if (startedUrls.length === 2) release();
+    await gate;
+    const parsed = new URL(String(url));
+    const status = parsed.searchParams.get("uma_resolution_status");
+    return responseJson([
+      disputeMarket({
+        id: `${status}-1`,
+        slug: `${status}-market`,
+        status
+      })
+    ]);
+  };
+
+  const watchPromise = loadOracleWatch({}, { fetchImpl, now: NOW * 1000, useCache: false });
+  await Promise.race([
+    gate,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("UMA endpoints were not fetched in parallel")), 500)
+    )
+  ]);
+  assert.equal(startedUrls.length, 2, "both UMA endpoints must start before either resolves");
+  release();
+  const watch = await watchPromise;
+  assert.equal(watch.opportunities.length, 2);
+  assert.equal(watch.summary.disputedCount, 1);
+  assert.equal(watch.summary.proposedCount, 1);
+  assert.ok(watch.sources.disputed.ok);
+  assert.ok(watch.sources.proposed.ok);
+  for (const headers of seenHeaders) {
+    assert.equal(headers["user-agent"], "Sharp/2.1 (+https://sharp.monis.dpdns.org)");
+  }
+  for (const url of startedUrls) {
+    assert.match(url, /uma_resolution_status=(disputed|proposed)/);
+    assert.match(url, /limit=50/);
+    assert.match(url, /closed=false/);
+    assert.match(url, /order=volume24hr/);
+  }
+});
+
+test("OracleWatch tolerates one failed UMA endpoint and fails closed only when both fail", async () => {
+  mockDisputes(
+    [disputeMarket({ id: "d-1", slug: "d-1", status: "disputed", volume: 150000 })],
+    [disputeMarket({ id: "p-1", slug: "p-1", status: "proposed", volume: 30000 })],
+    { failProposed: true }
+  );
+  const partial = await loadOracleWatch({}, { useCache: false });
+  assert.equal(partial.partial, true);
+  assert.equal(partial.opportunities.length, 1);
+  assert.equal(partial.sources.disputed.ok, true);
+  assert.equal(partial.sources.proposed.ok, false);
+  assert.ok(partial.errors.some((error) => error.startsWith("proposed:")));
+
+  mockDisputes([], [], { failDisputed: true, failProposed: true });
+  await assert.rejects(() => loadOracleWatch({}, { useCache: false }), /UMA dispute upstream unavailable/);
+});
+
+/* ------------------------------------------------------------------ */
 /* HMAC keys                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -478,6 +677,151 @@ test("pro feed returns full wallets, 50-row cap, filters, and CSV", async () => 
   const text = await csv.text();
   assert.equal(text.split("\n").length, 6);
   assert.match(text.split("\n")[0], /^rank,id,kind,sharpScore/);
+});
+
+function fifteenDisputes() {
+  const disputed = Array.from({ length: 10 }, (_, i) =>
+    disputeMarket({
+      id: `d-${i}`,
+      slug: `disputed-${i}`,
+      question: `Disputed UMA market ${i}?`,
+      status: "disputed",
+      statuses: ["proposed", "disputed"],
+      yes: "0.272",
+      no: "0.728",
+      volume: 200000 + i * 1000,
+      liquidity: 100000 + i * 5000
+    })
+  );
+  const proposed = Array.from({ length: 5 }, (_, i) =>
+    disputeMarket({
+      id: `p-${i}`,
+      slug: `proposed-${i}`,
+      question: `Proposed UMA market ${i}?`,
+      status: "proposed",
+      statuses: ["proposed"],
+      yes: "0.45",
+      no: "0.55",
+      volume: 50000 + i * 1000,
+      liquidity: 25000
+    })
+  );
+  return { disputed, proposed };
+}
+
+test("/api/disputes free tier returns top 8 plus the full aggregate summary", async () => {
+  const { disputed, proposed } = fifteenDisputes();
+  mockDisputes(disputed, proposed);
+  __resetOracleWatchCache();
+
+  const response = await worker.fetch(request("/api/disputes"), ENV);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.version, "2.1.0");
+  assert.equal(body.tier, "free");
+  assert.equal(body.count, 8);
+  assert.equal(body.opportunities.length, 8);
+  assert.equal(body.summary.disputedCount, 10);
+  assert.equal(body.summary.proposedCount, 5);
+  assert.equal(body.summary.totalVolumeUsd, 2305000);
+  assert.equal(body.summary.highTensionCount, 15);
+  assert.equal(body.summary.returned, 8);
+  assert.equal(body.summary.available, 15);
+  assert.ok(body.summary.updatedAt);
+  assert.match(body.upgrade.message, /unlocks? all 50/i);
+  assert.ok(body.sources.disputed.ok);
+  assert.ok(body.sources.proposed.ok);
+
+  // Free tier ignores Pro filters and CSV format.
+  const freeCsv = await worker.fetch(
+    request("/api/disputes?format=csv&status=proposed&limit=50"),
+    ENV
+  );
+  assert.equal(freeCsv.status, 200);
+  assert.match(freeCsv.headers.get("content-type"), /application\/json/);
+  const freeCsvBody = await freeCsv.json();
+  assert.equal(freeCsvBody.tier, "free");
+  assert.equal(freeCsvBody.count, 8);
+});
+
+test("/api/disputes Pro tier gates, filters, caps at 50, and exports CSV", async () => {
+  const { disputed, proposed } = fifteenDisputes();
+  mockDisputes(disputed, proposed);
+  __resetOracleWatchCache();
+
+  const key = await makeProKey(3600, "d");
+  const auth = { authorization: `Bearer ${key}` };
+
+  const invalid = await worker.fetch(
+    request("/api/disputes", { headers: { authorization: "Bearer sharp_bad.bad" } }),
+    ENV
+  );
+  assert.equal(invalid.status, 401);
+
+  const all = await worker.fetch(request("/api/disputes?limit=50", { headers: auth }), ENV);
+  assert.equal(all.status, 200);
+  const allBody = await all.json();
+  assert.equal(allBody.tier, "pro");
+  assert.equal(allBody.count, 15);
+  assert.equal(allBody.key.tier, "pro");
+
+  const onlyDisputed = await worker.fetch(
+    request("/api/disputes?status=disputed", { headers: auth }),
+    ENV
+  );
+  const onlyDisputedBody = await onlyDisputed.json();
+  assert.equal(onlyDisputedBody.count, 10);
+  assert.ok(onlyDisputedBody.opportunities.every((market) => market.status === "disputed"));
+
+  const proposedMinVolume = await worker.fetch(
+    request("/api/disputes?status=proposed&min_volume=51000", { headers: auth }),
+    ENV
+  );
+  const proposedMinVolumeBody = await proposedMinVolume.json();
+  assert.equal(proposedMinVolumeBody.count, 4);
+  assert.ok(proposedMinVolumeBody.opportunities.every((market) => market.volumeUsd >= 51000));
+
+  const minVolume = await worker.fetch(
+    request("/api/disputes?min_volume=205000", { headers: auth }),
+    ENV
+  );
+  assert.equal((await minVolume.json()).count, 5);
+
+  const minSpread = await worker.fetch(
+    request("/api/disputes?status=proposed&min_spread=46", { headers: auth }),
+    ENV
+  );
+  assert.equal((await minSpread.json()).count, 0);
+
+  const limit = await worker.fetch(request("/api/disputes?limit=3", { headers: auth }), ENV);
+  assert.equal((await limit.json()).count, 3);
+
+  const csv = await worker.fetch(
+    request("/api/disputes?format=csv&status=proposed&limit=3", { headers: auth }),
+    ENV
+  );
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get("content-type"), /text\/csv/);
+  assert.match(csv.headers.get("content-disposition"), /sharp-disputes-/);
+  const text = await csv.text();
+  assert.equal(text.split("\n").length, 4);
+  assert.match(text.split("\n")[0], /^rank,id,slug,question,status,disputeScore/);
+  assert.match(text.split("\n")[1], /proposed/);
+
+  const badStatus = await worker.fetch(
+    request("/api/disputes?status=bogus", { headers: auth }),
+    ENV
+  );
+  assert.equal(badStatus.status, 400);
+  assert.equal((await badStatus.json()).error.code, "invalid_status");
+
+  const badVolume = await worker.fetch(
+    request("/api/disputes?min_volume=-1", { headers: auth }),
+    ENV
+  );
+  assert.equal(badVolume.status, 400);
+  assert.equal((await badVolume.json()).error.code, "invalid_min_volume");
 });
 
 /* ------------------------------------------------------------------ */
@@ -740,10 +1084,10 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
     ENV
   );
   const listBody = await list.json();
-  assert.equal(listBody.result.tools.length, 2);
+  assert.equal(listBody.result.tools.length, 3);
   assert.deepEqual(
     listBody.result.tools.map((tool) => tool.name),
-    ["get_sharp_signals", "get_pro_signals"]
+    ["get_sharp_signals", "get_pro_signals", "get_uma_disputes"]
   );
 
   const free = await worker.fetch(
@@ -799,6 +1143,50 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
   assert.equal(notification.status, 202);
 });
 
+test("MCP get_uma_disputes is free, filterable, and does not require the Sharp snapshot", async () => {
+  const { disputed, proposed } = fifteenDisputes();
+  mockDisputes(disputed, proposed);
+  __resetOracleWatchCache();
+
+  const call = await worker.fetch(
+    jsonRequest("/mcp", {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: {
+        name: "get_uma_disputes",
+        arguments: { status: "proposed", limit: 2, min_volume: 51000 }
+      }
+    }),
+    ENV
+  );
+  assert.equal(call.status, 200);
+  const body = await call.json();
+  const payload = body.result.structuredContent;
+  assert.equal(payload.tier, "free");
+  assert.equal(payload.count, 2);
+  assert.equal(payload.opportunities.length, 2);
+  assert.ok(payload.opportunities.every((market) => market.status === "proposed"));
+  assert.ok(payload.opportunities.every((market) => market.volumeUsd >= 51000));
+  assert.equal(payload.summary.disputedCount, 10);
+  assert.equal(payload.summary.proposedCount, 5);
+  assert.equal(payload.filters.status, "proposed");
+  assert.equal(payload.filters.limit, 2);
+  assert.equal(payload.filters.min_volume, 51000);
+
+  const badStatus = await worker.fetch(
+    jsonRequest("/mcp", {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "get_uma_disputes", arguments: { status: "settled" } }
+    }),
+    ENV
+  );
+  const badBody = await badStatus.json();
+  assert.equal(badBody.error.code, -32602);
+});
+
 /* ------------------------------------------------------------------ */
 /* Static discovery routes                                             */
 /* ------------------------------------------------------------------ */
@@ -808,7 +1196,7 @@ test("discovery and health routes respond", async () => {
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
-  assert.equal(healthBody.version, "2.0.0");
+  assert.equal(healthBody.version, "2.1.0");
   assert.equal(healthBody.signingSecret, true);
   assert.equal(healthBody.storage, "memory");
 
@@ -819,10 +1207,14 @@ test("discovery and health routes respond", async () => {
   assert.ok(openapiBody.paths["/api/activate"]);
   assert.ok(openapiBody.paths["/api/pro/alerts"]);
   assert.ok(openapiBody.paths["/api/pro/alerts/test"]);
+  assert.ok(openapiBody.paths["/api/disputes"]);
 
   const llms = await worker.fetch(request("/llms.txt"), ENV);
   assert.equal(llms.status, 200);
-  assert.match(await llms.text(), /# Sharp/);
+  const llmsText = await llms.text();
+  assert.match(llmsText, /# Sharp/);
+  assert.match(llmsText, /OracleWatch/);
+  assert.match(llmsText, /get_uma_disputes/);
 
   const robots = await worker.fetch(request("/robots.txt"), ENV);
   assert.match(await robots.text(), /Sitemap: https:\/\/sharp\.monis\.dpdns\.org\/sitemap\.xml/);
@@ -833,13 +1225,14 @@ test("discovery and health routes respond", async () => {
   const server = await worker.fetch(request("/server.json"), ENV);
   const serverBody = await server.json();
   assert.equal(serverBody.name, "io.github.adityawirawan002/sharp");
-  assert.equal(serverBody.version, "2.0.0");
+  assert.equal(serverBody.version, "2.1.0");
   assert.ok(serverBody.description.length <= 100, `server.json description too long: ${serverBody.description.length}`);
 
   const page = await worker.fetch(request("/"), ENV);
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /Sharp feed/);
+  assert.match(html, /OracleWatch \(UMA\)/);
   assert.match(html, /Real-Time Push Alerts/);
   assert.match(html, /id="alert-discord"/);
   assert.equal(typeof worker.fetch, "function");
@@ -1232,6 +1625,146 @@ test("scheduled() enforces 60-minute rate limit on public Telegram alpha funnel 
   assert.equal(run2.publicChannelPosted, false);
   assert.equal(run2.publicChannelRateLimited, true);
   assert.equal(tgMessages.length, 1);
+});
+
+test("scheduled() dispatches deduped OracleWatch UMA alerts and honors umaAlerts opt-out", async () => {
+  const { kv, map } = makeMockKv();
+  const kvEnv = { ...ENV, SHARP_KV: kv, TRADE_PAGES: "1", MARKET_PAGES: "1" };
+  const optOutWebhook =
+    "https://discord.com/api/webhooks/222222222222222222/OptOutToken_1234567890";
+
+  const umaKey = await makeProKey(3600, "6");
+  const optOutKey = await makeProKey(3600, "7");
+  const enabledSave = await worker.fetch(
+    jsonRequest(
+      "/api/pro/alerts",
+      {
+        discordWebhookUrl: VALID_DISCORD_WEBHOOK,
+        minScore: 0,
+        minUsd: 0,
+        umaAlerts: true
+      },
+      { authorization: `Bearer ${umaKey}` }
+    ),
+    kvEnv
+  );
+  assert.equal(enabledSave.status, 200);
+  const optOutSave = await worker.fetch(
+    jsonRequest(
+      "/api/pro/alerts",
+      {
+        discordWebhookUrl: optOutWebhook,
+        minScore: 0,
+        minUsd: 0,
+        umaAlerts: false
+      },
+      { authorization: `Bearer ${optOutKey}` }
+    ),
+    kvEnv
+  );
+  assert.equal(optOutSave.status, 200);
+
+  const disputed = [
+    disputeMarket({
+      id: "u-1",
+      slug: "u-1",
+      question: "High-volume disputed UMA market?",
+      status: "disputed",
+      statuses: ["proposed", "disputed"],
+      yes: "0.3",
+      no: "0.7",
+      volume: 150000
+    }),
+    disputeMarket({
+      id: "u-2",
+      slug: "u-2",
+      question: "Low-volume disputed UMA market?",
+      status: "disputed",
+      statuses: ["proposed", "disputed"],
+      yes: "0.3",
+      no: "0.7",
+      volume: 90000
+    })
+  ];
+  const proposed = [
+    disputeMarket({
+      id: "u-3",
+      slug: "u-3",
+      question: "Proposed UMA market with a 6% challenge spread?",
+      status: "proposed",
+      statuses: ["proposed"],
+      yes: "0.06",
+      no: "0.94",
+      volume: 30000
+    }),
+    disputeMarket({
+      id: "u-4",
+      slug: "u-4",
+      question: "Proposed UMA market with a 4% challenge spread?",
+      status: "proposed",
+      statuses: ["proposed"],
+      yes: "0.04",
+      no: "0.96",
+      volume: 50000
+    }),
+    disputeMarket({
+      id: "u-5",
+      slug: "u-5",
+      question: "Proposed UMA market with low volume?",
+      status: "proposed",
+      statuses: ["proposed"],
+      yes: "0.08",
+      no: "0.92",
+      volume: 20000
+    })
+  ];
+
+  const sentPayloads = [];
+  const sentUrls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.includes("data-api.polymarket.com/v2/trades")) {
+      return responseJson({
+        data: [],
+        pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+      });
+    }
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      const parsed = new URL(url);
+      const status = parsed.searchParams.get("uma_resolution_status");
+      if (status === "disputed") return responseJson(disputed);
+      if (status === "proposed") return responseJson(proposed);
+      return responseJson([]);
+    }
+    if (url === VALID_DISCORD_WEBHOOK || url === optOutWebhook) {
+      sentUrls.push(url);
+      sentPayloads.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const first = await worker.scheduled({}, kvEnv, {});
+  assert.equal(first.ok, true);
+  assert.equal(first.umaEligibleSubscribers, 1);
+  assert.equal(first.umaScanned, 5);
+  assert.equal(first.umaCandidates, 2);
+  assert.equal(first.umaAlertsSent, 2);
+  assert.equal(first.alertsSent, 0);
+  assert.equal(sentPayloads.length, 2);
+  assert.ok(sentUrls.every((url) => url === VALID_DISCORD_WEBHOOK), "opted-out subscriber must not receive UMA alerts");
+  assert.ok(sentPayloads.every((payload) => payload.username === "Sharp OracleWatch"));
+  const titles = sentPayloads.map((payload) => payload.embeds[0].title);
+  assert.ok(titles.some((title) => title.includes("[DISPUTED]")));
+  assert.ok(titles.some((title) => title.includes("[PROPOSED]")));
+  const seenKeys = [...map.keys()].filter((key) => key.startsWith("uma:seen:"));
+  assert.equal(seenKeys.length, 2);
+
+  const second = await worker.scheduled({}, kvEnv, {});
+  assert.equal(second.ok, true);
+  assert.equal(second.umaAlertsSent, 0);
+  assert.equal(second.umaDuplicatesSkipped, 2);
+  assert.equal(sentPayloads.length, 2, "no duplicate UMA Discord webhooks on 2nd run");
 });
 
 /* ------------------------------------------------------------------ */
