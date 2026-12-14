@@ -1,5 +1,7 @@
 # Sharp
 
+[![sharp-radar MCP server](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar)
+
 **Prediction-market sharp-move, whale-cluster, and real-time Discord/Telegram push alerts SaaS (v2.0.0).**
 
 Live production instance: **https://sharp.monis.dpdns.org** (MCP: `https://sharp.monis.dpdns.org/mcp`)
