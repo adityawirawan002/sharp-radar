@@ -365,7 +365,7 @@ npm run live-preview          # read-only live Polymarket probe, prints top sign
 npm run preview               # local Worker at http://127.0.0.1:8787
 ```
 
-Current build: **~190.5 KiB**, zero runtime dependencies,
+Current build: **~190.6 KiB**, zero runtime dependencies,
 `exportsFetch: true`, `exportsScheduled: true`, well under the 500 KB cap.
 
 ### Test coverage

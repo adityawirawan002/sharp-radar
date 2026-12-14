@@ -1240,7 +1240,7 @@ test("discovery and health routes respond", async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Real-Time Push Alerts & Cron Scheduler (v2.0.0)                     */
+/* Real-Time Push Alerts & Cron Scheduler (v2.1.0)                     */
 /* ------------------------------------------------------------------ */
 
 function makeMockKv() {
