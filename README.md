@@ -506,3 +506,7 @@ the CPU limit, but JSON parsing, clustering, and scoring do.
 ## Boundaries honored
 
 Non-custodial, read-only public Polymarket data. Open-source MIT license (see [LICENSE](./LICENSE)). Companion MV3 browser extension: [sharp-polymarket-overlay](https://github.com/adityawirawan002/sharp-polymarket-overlay).
+
+## Native In-Band MCP x402 Settlement ($0.01 USDC/call)
+
+Autonomous AI agents can call `get_pro_signals` on `https://sharp.monis.dpdns.org/mcp` without an API key by passing `payWithX402: true` (to receive the Coinbase x402 v2 challenge in `_meta["x402/error"]`) and retrying with `params._meta["x402/payment"]` (or HTTP `PAYMENT-SIGNATURE`) settled atomically on Base or Solana USDC (also available directly over HTTP at `https://sharp.monis.dpdns.org/api/x402/whales`).
