@@ -1,5 +1,7 @@
 # Sharp
 
+> **Agent Discovery:** Official MCP Registry [`org.dpdns.monis/sharp-radar`](https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Fsharp-radar/versions/latest) · `npx -y sharp-radar-mcp` · [A2A 0.3.0 Agent Card](https://sharp.monis.dpdns.org/.well-known/agent-card.json) · [Glama Connector](https://glama.ai/mcp/connectors/io.github.adityawirawan002/sharp) · [x402 Manifest](https://sharp.monis.dpdns.org/.well-known/x402) · [AgentRoute](https://route.monis.dpdns.org/)
+
 > **Official MCP Registry:** [`org.dpdns.monis/sharp-radar`](https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Fsharp-radar/versions/latest) · **Remote MCP (Streamable HTTP):** `https://sharp.monis.dpdns.org/mcp` · **Glama:** [Connector](https://glama.ai/mcp/connectors/io.github.adityawirawan002/sharp)
 > **Quick Install (stdio):** `npx -y sharp-radar-mcp`
 > **1-Click Execution:** Need to fund Polymarket (Polygon USDC) or swap SOL/Base collateral? Route non-custodially via [AgentRoute](https://route.monis.dpdns.org/?mode=bridge&fromChain=base&toChain=polygon&tokenIn=USDC&amount=100&src=sharp-gh) (`org.dpdns.monis/agentroute`).
