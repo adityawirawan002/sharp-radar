@@ -419,6 +419,11 @@
       background:transparent;color:var(--muted);font-family:var(--mono);font-size:8px;letter-spacing:.08em;
     }
     .copy-btn:hover{color:var(--acid);border-color:rgba(200,255,77,.3)}
+    .step-badge{display:inline-block;margin-right:6px;padding:2px 6px;border-radius:5px;background:rgba(200,255,77,.12);color:var(--acid);font-family:var(--mono);font-size:8px;letter-spacing:.1em;text-transform:uppercase}
+    .checkout-box{margin-top:13px;padding:13px;border:1px solid rgba(200,255,77,.3);border-radius:11px;background:rgba(200,255,77,.04)}
+    .checkout-box[hidden]{display:none}
+    .exact-amt{font-family:var(--mono);font-size:18px;font-weight:700;color:var(--acid);letter-spacing:-.01em}
+    .step-sep{height:1px;background:var(--line);margin:14px 0}
     .tx-label{display:block;margin:16px 0 6px;font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
     .tx-input{
       width:100%;height:43px;border-radius:9px;border:1px solid var(--line);
@@ -713,6 +718,21 @@
           </div>
         </section>
 
+        <section class="panel" id="x402">
+          <h3>Automated Agent Billing (x402)</h3>
+          <p>AI agents can pay per request in USDC on Base or Solana. Discover pricing at <a href="/.well-known/x402"><code>GET /.well-known/x402</code></a> and fetch the full Pro whale-cluster and UMA OracleWatch dataset from <a href="/api/x402/whales"><code>GET /api/x402/whales</code></a> for $0.01 USDC per call.</p>
+        </section>
+
+        <section class="panel" id="agentroute-exec">
+          <h3>1-Click Fund Polymarket / Swap (AgentRoute)</h3>
+          <p>Bridge Base/Arbitrum USDC to Polygon or swap Solana USDC directly via non-custodial AgentRoute (0.25% route fee, zero signup).</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+            <a class="btn-ghost" style="padding:6px 10px;font-size:11px;text-decoration:none" href="https://route.monis.dpdns.org/?mode=bridge&amp;fromChain=base&amp;toChain=polygon&amp;tokenIn=USDC&amp;amount=100&amp;src=sharp" target="_blank" rel="noopener">Bridge Base &rarr; Polygon USDC &rarr;</a>
+            <a class="btn-ghost" style="padding:6px 10px;font-size:11px;text-decoration:none" href="https://route.monis.dpdns.org/?chain=polygon&amp;tokenIn=USDC&amp;tokenOut=POL&amp;amount=100&amp;src=sharp" target="_blank" rel="noopener">Swap Polygon USDC &rarr; POL &rarr;</a>
+            <a class="btn-ghost" style="padding:6px 10px;font-size:11px;text-decoration:none" href="https://route.monis.dpdns.org/?chain=solana&amp;tokenIn=USDC&amp;tokenOut=SOL&amp;amount=100&amp;src=sharp" target="_blank" rel="noopener">Swap USDC &rarr; SOL &rarr;</a>
+          </div>
+        </section>
+
         <section class="panel">
           <h3>Data & disclosure</h3>
           <div class="source-list">
@@ -739,7 +759,9 @@
         <a href="/openapi.json">OpenAPI</a>
         <a href="/llms.txt">llms.txt</a>
         <a href="/server.json">MCP server.json</a>
+        <a href="/.well-known/mcp.json">MCP</a>
         <a href="https://glama.ai/mcp/connectors/io.github.adityawirawan002/sharp" rel="noopener">Glama MCP</a>
+        <a href="https://route.monis.dpdns.org" rel="noopener">AgentRoute</a>
         <a href="https://tools.monis.dpdns.org/polymarket-calc" rel="noopener">EV/Kelly Calc</a>
         <a href="/sitemap.xml">Sitemap</a>
       </div>
@@ -751,7 +773,7 @@
       <div class="modal-head">
         <div>
           <h2 id="modal-title">Activate Pro</h2>
-          <p class="sub">Send USDC on Base or Solana, then paste the transfer hash. The Worker verifies the on-chain receipt and issues a signed key instantly.</p>
+          <p class="sub">1. Generate your unique exact 6-decimal USDC checkout amount. 2. Send that exact amount on Base or Solana and paste the transfer hash to mint your signed key.</p>
         </div>
         <button class="close" data-action="close-modal" aria-label="Close">×</button>
       </div>
@@ -774,19 +796,37 @@
         <button type="button" data-chain="solana" role="tab" aria-selected="false">Solana</button>
       </div>
 
+      <label class="tx-label" for="payer-input" style="margin-top:12px"><span class="step-badge">Step 1</span>Optional sender wallet (locks payment to your wallet)</label>
+      <input class="tx-input" id="payer-input" spellcheck="false" autocomplete="off" placeholder="Optional: 0x… (Base) or Solana pubkey">
+      <button class="btn primary" id="checkout-btn" style="width:100%;margin-top:10px" data-action="checkout">1. Generate exact checkout amount</button>
+
+      <div class="checkout-box" id="checkout-box" hidden>
+        <div class="label" style="font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:6px">Send exact 6-decimal USDC amount</div>
+        <div class="pay-row">
+          <span class="exact-amt" id="exact-amount-display">15.000000 USDC</span>
+          <button class="copy-btn" id="copy-exact-btn" data-action="copy" data-copy="">COPY AMOUNT</button>
+        </div>
+        <div class="micro" id="checkout-meta" style="margin-top:6px"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+          <button class="btn primary" id="wallet-pay-btn" type="button" data-action="wallet-pay" style="flex:1 1 auto">Pay Exact USDC with Wallet (1-Click)</button>
+          <a class="btn ghost" id="wallet-deeplink" href="#" rel="noopener" style="text-decoration:none">Mobile Wallet</a>
+        </div>
+      </div>
+
       <div class="pay-box">
         <div class="label">Send USDC to</div>
         <div class="pay-row">
           <span class="pay-address" id="pay-address">0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C</span>
-          <button class="copy-btn" data-action="copy" data-copy="0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C">COPY</button>
+          <button class="copy-btn" id="copy-address-btn" data-action="copy" data-copy="0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C">COPY</button>
         </div>
         <div class="micro" id="pay-token">Base USDC · 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913</div>
       </div>
 
-      <label class="tx-label" for="tx-input">Transaction hash</label>
+      <div class="step-sep"></div>
+      <label class="tx-label" for="tx-input" style="margin-top:0"><span class="step-badge">Step 2</span>Paste exact-amount transfer hash</label>
       <input class="tx-input" id="tx-input" spellcheck="false" autocomplete="off" placeholder="0x… or Solana signature">
       <div class="activate-error" id="activate-error" role="alert"></div>
-      <button class="btn primary" id="activate-btn" style="width:100%;margin-top:4px" data-action="activate">Verify &amp; activate</button>
+      <button class="btn primary" id="activate-btn" style="width:100%;margin-top:4px" data-action="activate">2. Verify &amp; activate</button>
 
       <div class="activate-result" id="activate-result" hidden>
         <div class="label" style="font-family:var(--mono);font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)">Your Pro key</div>
@@ -799,9 +839,8 @@
       </div>
 
       <div class="modal-note">
-        <strong>Important:</strong> send only USDC on the selected chain. The amount you send determines the pass:
-        <strong>5 USDC → 7 days</strong>, <strong>15 USDC → 30 days</strong>. Transactions older than 30 days are rejected.
-        Keys are stateless and expire automatically.
+        <strong>Important:</strong> always generate a checkout intent in Step 1 first and send the <strong>exact 6-decimal USDC amount</strong>
+        within 30 minutes (base $5 for 7 days, $15 for 30 days, plus a tiny unique micro-USDC suffix). Keys are stateless and expire automatically.
       </div>
     </div>
   </div>
@@ -825,11 +864,34 @@
       function clearStoredKey() {
         try { localStorage.removeItem("sharp.key"); } catch { /* storage may be blocked */ }
       }
+      function readStoredCheckout() {
+        try {
+          const raw = localStorage.getItem("sharp.checkout");
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (!parsed || !parsed.checkoutToken || !parsed.expiresAtUnix) return null;
+          if (Math.floor(Date.now() / 1000) > Number(parsed.expiresAtUnix)) {
+            localStorage.removeItem("sharp.checkout");
+            return null;
+          }
+          return parsed;
+        } catch {
+          return null;
+        }
+      }
+      function storeCheckout(checkout) {
+        try { localStorage.setItem("sharp.checkout", JSON.stringify(checkout)); } catch { /* ignore */ }
+      }
+      function clearStoredCheckout() {
+        try { localStorage.removeItem("sharp.checkout"); } catch { /* ignore */ }
+      }
 
       const state = {
         key: readStoredKey(),
         data: null,
         chain: "base",
+        plan: "pro30",
+        checkout: readStoredCheckout(),
         loading: false,
         timer: null,
         pendingKey: "",
@@ -1146,7 +1208,15 @@
       function openModal() {
         $("#modal").hidden = false;
         document.body.style.overflow = "hidden";
-        setTimeout(() => $("#tx-input")?.focus(), 60);
+        const active = state.checkout?.externalHandoff ? state.checkout : readStoredCheckout();
+        state.checkout = active;
+        if (active) {
+          const uiPlan = active.plan === "pass7" || active.plan === "7d" ? "pass7" : "pro30";
+          setPlan(uiPlan, false);
+          if (active.chain === "base" || active.chain === "solana") setChain(active.chain, false);
+        }
+        renderCheckout();
+        setTimeout(() => (active ? $("#tx-input") : $("#checkout-btn"))?.focus(), 60);
       }
 
       function closeModal() {
@@ -1154,7 +1224,17 @@
         document.body.style.overflow = "";
       }
 
-      function setChain(chain) {
+      function setPlan(plan, resetCheckout = true) {
+        state.plan = plan === "pass7" ? "pass7" : "pro30";
+        $$(".modal-plan").forEach((el) => el.classList.toggle("selected", el.dataset.plan === state.plan));
+        if (resetCheckout && state.checkout && state.checkout.plan !== state.plan) {
+          state.checkout = null;
+          clearStoredCheckout();
+          renderCheckout();
+        }
+      }
+
+      function setChain(chain, resetCheckout = true) {
         state.chain = chain;
         $$(".chain-toggle button").forEach((button) => {
           const active = button.dataset.chain === chain;
@@ -1168,8 +1248,396 @@
         $("#pay-token").textContent = base
           ? "Base USDC · 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
           : "Solana USDC · EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-        const copy = $("[data-action='copy'][data-copy]");
+        const copy = $("#copy-address-btn");
         if (copy) copy.dataset.copy = $("#pay-address").textContent;
+        if (resetCheckout && state.checkout && state.checkout.chain !== state.chain) {
+          state.checkout = null;
+          clearStoredCheckout();
+          renderCheckout();
+        }
+      }
+
+      const BASE_USDC_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+      const SOLANA_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+      const EVM_USDC_CONFIG = {
+        base: {
+          chainId: "0x2105",
+          eip681ChainId: 8453,
+          chainName: "Base",
+          usdcContract: BASE_USDC_CONTRACT,
+          rpcUrls: ["https://mainnet.base.org"],
+          blockExplorerUrls: ["https://basescan.org"],
+          tokenLabel: "Base USDC · 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        },
+        arbitrum: {
+          chainId: "0xa4b1",
+          eip681ChainId: 42161,
+          chainName: "Arbitrum One",
+          usdcContract: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          rpcUrls: ["https://arb1.arbitrum.io/rpc"],
+          blockExplorerUrls: ["https://arbiscan.io"],
+          tokenLabel: "Arbitrum One USDC · 0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+        }
+      };
+      const CONFIGURED_RECEIVERS = {
+        base: "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C",
+        arbitrum: "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C",
+        solana: "AWLoj1kvKdq5BGWVa4BVhUyyp7RUpwYDBS6sfUdHa8DA"
+      };
+      function encodeErc20Transfer(toAddr, amountMicros) {
+        const cleanTo = String(toAddr || "").replace(/^0x/i, "").toLowerCase().padStart(64, "0");
+        const amtHex = BigInt(amountMicros).toString(16).padStart(64, "0");
+        return "0xa9059cbb" + cleanTo + amtHex;
+      }
+      function buildWalletDeepLink(c) {
+        const receiver = c?.receiver || c?.receiverAddress || CONFIGURED_RECEIVERS[c?.chain] || $("#pay-address")?.textContent?.trim() || "";
+        if (!c || !receiver) return "#";
+        const evm = EVM_USDC_CONFIG[c.chain];
+        if (evm && c.exactAmountMicros) {
+          return "ethereum:" + (c.usdcContract || evm.usdcContract) + "@" + evm.eip681ChainId + "/transfer?address=" + encodeURIComponent(receiver) + "&uint256=" + encodeURIComponent(String(c.exactAmountMicros));
+        }
+        if (c.chain === "solana" && c.exactAmountUsdc) {
+          return "solana:" + encodeURIComponent(receiver) + "?amount=" + encodeURIComponent(String(c.exactAmountUsdc)) + "&spl-token=" + SOLANA_USDC_MINT + "&label=Sharp%20Pro";
+        }
+        return "#";
+      }
+
+      const SOLANA_TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+      const SOLANA_PREP_ENDPOINT = "https://monitor.monis.dpdns.org/api/solana/pay-prep";
+      const B58_ALPHA = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+      const B58_IDX = {};
+      for (let i = 0; i < B58_ALPHA.length; i++) B58_IDX[B58_ALPHA[i]] = i;
+      function b58Decode(str, expectedLen) {
+        const bytes = [0];
+        for (let idx = 0; idx < str.length; idx++) {
+          const val = B58_IDX[str[idx]];
+          if (val === undefined) throw new Error("Invalid base58 address.");
+          let carry = val;
+          for (let j = 0; j < bytes.length; j++) {
+            carry += bytes[j] * 58;
+            bytes[j] = carry & 255;
+            carry >>= 8;
+          }
+          while (carry > 0) { bytes.push(carry & 255); carry >>= 8; }
+        }
+        for (let idx = 0; idx < str.length && str[idx] === "1"; idx++) bytes.push(0);
+        bytes.reverse();
+        const out = new Uint8Array(bytes);
+        if (expectedLen && out.length !== expectedLen) {
+          if (out.length < expectedLen) {
+            const padded = new Uint8Array(expectedLen);
+            padded.set(out, expectedLen - out.length);
+            return padded;
+          }
+          throw new Error("Invalid Solana key length.");
+        }
+        return out;
+      }
+      function b58Encode(bytes) {
+        const digits = [0];
+        for (let i = 0; i < bytes.length; i++) {
+          let carry = bytes[i];
+          for (let j = 0; j < digits.length; j++) {
+            carry += digits[j] << 8;
+            digits[j] = carry % 58;
+            carry = Math.floor(carry / 58);
+          }
+          while (carry > 0) { digits.push(carry % 58); carry = Math.floor(carry / 58); }
+        }
+        let out = "";
+        for (let i = 0; i < bytes.length && bytes[i] === 0; i++) out += "1";
+        for (let j = digits.length - 1; j >= 0; j--) out += B58_ALPHA[digits[j]];
+        return out;
+      }
+      function buildSolanaUsdcTx(payer, payerAta, receiverAta, blockhash, amountMicros) {
+        const amt = BigInt(amountMicros);
+        const data = new Uint8Array(10);
+        data[0] = 12;
+        for (let i = 0; i < 8; i++) data[1 + i] = Number((amt >> BigInt(i * 8)) & 255n);
+        data[9] = 6;
+        const keyList = [
+          { key: payer, writable: true, signer: true },
+          { key: payerAta, writable: true, signer: false },
+          { key: receiverAta, writable: true, signer: false },
+          { key: SOLANA_USDC_MINT, writable: false, signer: false },
+          { key: SOLANA_TOKEN_PROGRAM, writable: false, signer: false }
+        ];
+        const uniq = [];
+        const idxMap = {};
+        for (let i = 0; i < keyList.length; i++) {
+          const k = keyList[i];
+          if (idxMap[k.key] === undefined) { idxMap[k.key] = uniq.length; uniq.push(k); }
+        }
+        let numRoUnsigned = 0;
+        for (let i = 0; i < uniq.length; i++) if (!uniq[i].signer && !uniq[i].writable) numRoUnsigned++;
+        const parts = [
+          new Uint8Array([1]),
+          new Uint8Array(64),
+          new Uint8Array([1, 0, numRoUnsigned]),
+          new Uint8Array([uniq.length])
+        ];
+        for (let i = 0; i < uniq.length; i++) parts.push(b58Decode(uniq[i].key, 32));
+        parts.push(b58Decode(blockhash, 32));
+        parts.push(new Uint8Array([1]));
+        parts.push(new Uint8Array([idxMap[SOLANA_TOKEN_PROGRAM]]));
+        parts.push(new Uint8Array([4, idxMap[payerAta], idxMap[SOLANA_USDC_MINT], idxMap[receiverAta], idxMap[payer]]));
+        parts.push(new Uint8Array([10]));
+        parts.push(data);
+        let total = 0;
+        for (let i = 0; i < parts.length; i++) total += parts[i].length;
+        const tx = new Uint8Array(total);
+        let off = 0;
+        for (let i = 0; i < parts.length; i++) { tx.set(parts[i], off); off += parts[i].length; }
+        return tx;
+      }
+      function getSolanaProvider() {
+        if (window.phantom && window.phantom.solana && window.phantom.solana.isPhantom) return window.phantom.solana;
+        if (window.solflare && window.solflare.isSolflare) return window.solflare;
+        if (window.backpack && window.backpack.solana) return window.backpack.solana;
+        if (window.solana && (window.solana.isPhantom || typeof window.solana.connect === "function")) return window.solana;
+        return null;
+      }
+      async function sendSolanaUsdcCheckout(c, setStatus) {
+        const provider = getSolanaProvider();
+        if (!provider) {
+          setStatus("No injected Solana wallet detected (Phantom / Solflare / Backpack). Use Open in Mobile Wallet or send manually and paste the signature below.", true);
+          return;
+        }
+        const btn = $("#wallet-pay-btn");
+        btn.disabled = true;
+        setStatus("Connecting Solana wallet…", false);
+        try {
+          const conn = await provider.connect();
+          const pk = (conn && conn.publicKey) || provider.publicKey;
+          const payer = pk && typeof pk.toString === "function" ? pk.toString() : String(pk || "");
+          if (!payer) throw new Error("No Solana wallet account selected.");
+          setStatus("Preparing exact " + c.exactAmountUsdc + " SPL USDC transfer…", false);
+          const prepRes = await fetch(SOLANA_PREP_ENDPOINT + "?payer=" + encodeURIComponent(payer));
+          const prep = await prepRes.json();
+          if (!prepRes.ok || !prep.ok) throw new Error(prep.message || "Failed to prepare Solana transaction.");
+          if (!prep.payerAta || BigInt(prep.payerBalanceMicros || "0") < BigInt(c.exactAmountMicros)) {
+            const haveUsdc = (Number(prep.payerBalanceMicros || "0") / 1e6).toFixed(6);
+            throw new Error("Insufficient Solana USDC balance (" + haveUsdc + " USDC found; need " + c.exactAmountUsdc + " USDC).");
+          }
+          const txBytes = buildSolanaUsdcTx(payer, prep.payerAta, prep.receiverAta, prep.blockhash, c.exactAmountMicros);
+          const b58Tx = b58Encode(txBytes);
+          setStatus("Confirm the exact " + c.exactAmountUsdc + " USDC transfer in Phantom / Solflare…", false);
+          let sendRes;
+          if (typeof provider.request === "function") {
+            sendRes = await provider.request({ method: "signAndSendTransaction", params: { message: b58Tx } });
+          } else if (typeof provider.signAndSendTransaction === "function") {
+            sendRes = await provider.signAndSendTransaction({ serialize: () => txBytes });
+          } else {
+            throw new Error("Connected Solana wallet does not support signAndSendTransaction.");
+          }
+          const sig = typeof sendRes === "string" ? sendRes : String((sendRes && sendRes.signature) || "");
+          if (!sig) throw new Error("Solana transaction signature was not returned.");
+          $("#tx-input").value = sig;
+          if (c.externalHandoff || !c.checkoutToken) {
+            setStatus("Solana USDC transfer sent (" + sig + ")! Copy this signature and paste it back into your IDE extension to activate Pro.", false);
+            try { await navigator.clipboard.writeText(sig); } catch {}
+          } else {
+            setStatus("Solana transfer broadcast (" + sig.slice(0, 14) + "…). Waiting ~5s for confirmation to auto-activate…", false);
+            await new Promise((r) => setTimeout(r, 5000));
+            await activate();
+          }
+        } catch (err) {
+          setStatus(err && err.message ? err.message : String(err), true);
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      async function payWithWallet() {
+        const c = state.checkout;
+        const errorEl = $("#activate-error");
+        if (c && c.chain === "solana") {
+          return sendSolanaUsdcCheckout(c, (text) => { errorEl.textContent = text; });
+        }
+        const evm = c ? EVM_USDC_CONFIG[c.chain] : null;
+        if (!c || !evm) return;
+        const eth = window.ethereum;
+        if (!eth || typeof eth.request !== "function") {
+          errorEl.textContent = "No injected EVM wallet found (MetaMask / Rabby / Coinbase Wallet). Use Mobile Wallet or send manually and paste the txHash below.";
+          return;
+        }
+        const btn = $("#wallet-pay-btn");
+        btn.disabled = true;
+        errorEl.textContent = "Connecting wallet and switching to " + evm.chainName + "…";
+        try {
+          const accounts = await eth.request({ method: "eth_requestAccounts" });
+          const from = accounts && accounts[0];
+          if (!from) throw new Error("No wallet account selected.");
+          try {
+            await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId: evm.chainId }] });
+          } catch (swErr) {
+            if (swErr && (swErr.code === 4902 || String(swErr.message || "").includes("Unrecognized chain"))) {
+              await eth.request({
+                method: "wallet_addEthereumChain",
+                params: [{ chainId: evm.chainId, chainName: evm.chainName, rpcUrls: evm.rpcUrls, blockExplorerUrls: evm.blockExplorerUrls, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 } }]
+              });
+            } else throw swErr;
+          }
+          const receiver = c.receiver || c.receiverAddress || CONFIGURED_RECEIVERS[c.chain];
+          const dataHex = encodeErc20Transfer(receiver, c.exactAmountMicros);
+          errorEl.textContent = "Confirm the exact " + c.exactAmountUsdc + " USDC transfer in your wallet…";
+          const txHash = await eth.request({
+            method: "eth_sendTransaction",
+            params: [{ from, to: c.usdcContract || evm.usdcContract, data: dataHex, value: "0x0" }]
+          });
+          if (!txHash) throw new Error("Transaction hash was not returned.");
+          $("#tx-input").value = txHash;
+          errorEl.textContent = c.externalHandoff
+            ? "Transfer broadcast (" + txHash.slice(0, 12) + "…). Waiting for confirmation…"
+            : "Transfer broadcast (" + txHash.slice(0, 12) + "…). Waiting for confirmation to auto-activate…";
+          const deadline = Date.now() + 45000;
+          while (Date.now() < deadline) {
+            const receipt = await eth.request({ method: "eth_getTransactionReceipt", params: [txHash] });
+            if (receipt && receipt.blockNumber) {
+              if (receipt.status === "0x0") throw new Error("USDC transfer reverted on " + evm.chainName + ".");
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+          if (c.externalHandoff || !c.checkoutToken) {
+            errorEl.textContent = "Transfer sent (" + txHash + ")! Copy this txHash and paste it back into your IDE extension to activate Pro.";
+          } else {
+            errorEl.textContent = "";
+            await activate();
+          }
+        } catch (err) {
+          errorEl.textContent = err?.message || String(err);
+        } finally {
+          btn.disabled = false;
+        }
+      }
+      function renderCheckout() {
+        const box = $("#checkout-box");
+        const c = state.checkout;
+        if (!c || Math.floor(Date.now() / 1000) > Number(c.expiresAtUnix || 0)) {
+          if (c) {
+            state.checkout = null;
+            clearStoredCheckout();
+          }
+          box.hidden = true;
+          return;
+        }
+        box.hidden = false;
+        $("#exact-amount-display").textContent = c.exactAmountUsdc + " USDC";
+        $("#copy-exact-btn").dataset.copy = c.exactAmountUsdc;
+        const receiver = c.receiver || c.receiverAddress || CONFIGURED_RECEIVERS[c.chain] || "";
+        if (receiver) {
+          $("#pay-address").textContent = receiver;
+          const copyBtn = $("#copy-address-btn");
+          if (copyBtn) copyBtn.dataset.copy = receiver;
+        }
+        if (EVM_USDC_CONFIG[c.chain]) {
+          $("#pay-token").textContent = EVM_USDC_CONFIG[c.chain].tokenLabel;
+        } else if (c.chain === "solana") {
+          $("#pay-token").textContent = "Solana USDC · EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+        }
+        const minsLeft = Math.max(1, Math.ceil((Number(c.expiresAtUnix) - Math.floor(Date.now() / 1000)) / 60));
+        const payerInfo = c.payerAddress ? " · payer " + c.payerAddress.slice(0, 8) + "…" : "";
+        $("#checkout-meta").textContent = c.externalHandoff
+          ? "Intent " + c.intentId + " · " + c.chain + " · " + c.plan + " · Active IDE quote"
+          : "Intent " + c.intentId + " · " + c.chain + " · " + c.plan + " · ~" + minsLeft + "m left" + payerInfo;
+        const wBtn = $("#wallet-pay-btn");
+        if (wBtn) {
+          const evm = EVM_USDC_CONFIG[c.chain];
+          const isSol = c.chain === "solana";
+          wBtn.hidden = !evm && !isSol;
+          if (evm) wBtn.textContent = "Pay " + c.exactAmountUsdc + " USDC via Wallet (" + evm.chainName + ")";
+          else if (isSol) wBtn.textContent = "Pay " + c.exactAmountUsdc + " USDC via Phantom / Solflare (Solana)";
+        }
+        const dl = $("#wallet-deeplink");
+        if (dl) {
+          const href = buildWalletDeepLink(c);
+          dl.href = href;
+          dl.hidden = href === "#";
+        }
+      }
+
+      function applyIdeCheckoutHandoff() {
+        try {
+          const qp = new URLSearchParams(window.location.search);
+          const qChain = (qp.get("payChain") || "").trim().toLowerCase();
+          const rawMicros = (qp.get("payMicros") || "").trim();
+          if (!qChain || !rawMicros) return;
+          if (qChain !== "base" && qChain !== "arbitrum" && qChain !== "solana") return;
+          if (!/^\d+$/.test(rawMicros)) return;
+          const qMicros = Number(rawMicros);
+          if (!Number.isSafeInteger(qMicros) || qMicros <= 0 || qMicros > 1000000000000) return;
+          const expectedReceiver = CONFIGURED_RECEIVERS[qChain];
+          const qTo = (qp.get("payTo") || "").trim();
+          if (qTo) {
+            const match = qChain === "solana"
+              ? qTo === expectedReceiver
+              : qTo.toLowerCase() === expectedReceiver.toLowerCase();
+            if (!match) return;
+          }
+          const rawAmount = (qp.get("payAmount") || "").trim();
+          const derivedAmount = (qMicros / 1e6).toFixed(6);
+          const exactAmountUsdc = /^\d+(?:\.\d{1,6})?$/.test(rawAmount) && Math.abs(Number(rawAmount) - qMicros / 1e6) < 1e-7
+            ? rawAmount
+            : derivedAmount;
+          const qPlan = (qp.get("payPlan") || "7d").trim().slice(0, 32) || "7d";
+          const qIntent = (qp.get("payIntent") || "ide_handoff").trim().slice(0, 64) || "ide_handoff";
+          const uiPlan = qPlan === "pass7" || qPlan === "7d" ? "pass7" : "pro30";
+          state.checkout = {
+            intentId: qIntent,
+            checkoutToken: "",
+            chain: qChain,
+            plan: qPlan,
+            receiver: expectedReceiver,
+            receiverAddress: expectedReceiver,
+            usdcContract: EVM_USDC_CONFIG[qChain]?.usdcContract || "",
+            exactAmountMicros: qMicros,
+            exactAmountUsdc,
+            expiresAt: "Active IDE quote",
+            expiresAtUnix: Math.floor(Date.now() / 1000) + 1800,
+            externalHandoff: true
+          };
+          setPlan(uiPlan, false);
+          if (qChain === "base" || qChain === "solana") setChain(qChain, false);
+          renderCheckout();
+          $("#modal").hidden = false;
+          document.body.style.overflow = "hidden";
+          const errorEl = $("#activate-error");
+          if (errorEl) {
+            errorEl.textContent = "IDE quote loaded! Click 'Pay Exact USDC via Wallet' above, then paste the resulting txHash back into your IDE extension to activate.";
+          }
+          setTimeout(() => $("#checkout-box")?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+        } catch {
+          /* ignore malformed handoff params */
+        }
+      }
+
+      async function createCheckout() {
+        const errorEl = $("#activate-error");
+        errorEl.textContent = "";
+        const payerAddress = ($("#payer-input")?.value || "").trim();
+        const button = $("#checkout-btn");
+        button.disabled = true;
+        button.textContent = "Generating exact amount…";
+        try {
+          const payload = { chain: state.chain, plan: state.plan };
+          if (payerAddress) payload.payerAddress = payerAddress;
+          const data = await api("/api/checkout", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          state.checkout = data;
+          storeCheckout(data);
+          renderCheckout();
+          toast("Exact amount ready — send " + data.exactAmountUsdc + " USDC");
+          setTimeout(() => $("#tx-input")?.focus(), 40);
+        } catch (error) {
+          errorEl.textContent = error.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = "1. Generate exact checkout amount";
+        }
       }
 
       async function copyText(text) {
@@ -1185,6 +1653,17 @@
         const tx = $("#tx-input").value.trim();
         const errorEl = $("#activate-error");
         errorEl.textContent = "";
+        if (!state.checkout || !state.checkout.checkoutToken) {
+          errorEl.textContent = "Step 1 required: generate your exact checkout amount first.";
+          return;
+        }
+        if (Math.floor(Date.now() / 1000) > Number(state.checkout.expiresAtUnix || 0)) {
+          state.checkout = null;
+          clearStoredCheckout();
+          renderCheckout();
+          errorEl.textContent = "Checkout intent expired. Generate a fresh exact amount in Step 1.";
+          return;
+        }
         if (!tx) {
           errorEl.textContent = "Paste the USDC transfer transaction hash.";
           return;
@@ -1196,11 +1675,18 @@
           const data = await api("/api/activate", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ chain: state.chain, txHash: tx })
+            body: JSON.stringify({
+              checkoutToken: state.checkout.checkoutToken,
+              chain: state.checkout.chain,
+              txHash: tx
+            })
           });
           state.pendingKey = data.apiKey;
           state.key = data.apiKey;
           storeKey(data.apiKey);
+          state.checkout = null;
+          clearStoredCheckout();
+          renderCheckout();
           $("#activate-result").hidden = false;
           $("#key-output").textContent = data.apiKey;
           $("#key-meta").textContent =
@@ -1214,7 +1700,7 @@
           errorEl.textContent = error.message;
         } finally {
           button.disabled = false;
-          button.textContent = "Verify & activate";
+          button.textContent = "2. Verify & activate";
         }
       }
 
@@ -1444,7 +1930,7 @@
           return;
         }
         if (target.dataset.plan) {
-          $$(".modal-plan").forEach((plan) => plan.classList.toggle("selected", plan === target));
+          setPlan(target.dataset.plan);
           return;
         }
         if (target.dataset.chain) {
@@ -1458,6 +1944,8 @@
         else if (action === "refresh") load();
         else if (action === "refresh-uma") loadDisputes();
         else if (action === "retry") load();
+        else if (action === "checkout") createCheckout();
+        else if (action === "wallet-pay") payWithWallet();
         else if (action === "activate") activate();
         else if (action === "copy") copyText(target.dataset.copy || "");
         else if (action === "copy-key") copyText($("#key-output").textContent || "");
@@ -1502,6 +1990,7 @@
         if (state.key) $("#pro-chip").classList.add("on");
         $("#signout-btn").hidden = !state.key;
         syncAlertsVisibility();
+        applyIdeCheckoutHandoff();
         load();
         loadDisputes();
         if (state.key) loadAlertsConfig();

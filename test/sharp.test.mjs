@@ -6,6 +6,8 @@ import worker, {
   scoreSignal,
   signKey,
   verifyKey,
+  signCheckoutToken,
+  verifyCheckoutToken,
   verifyBasePayment,
   verifySolanaPayment,
   loadSnapshot,
@@ -15,7 +17,8 @@ import worker, {
   normalizeDisputeMarket,
   __resetMemoryStore,
   formatDiscordEmbed,
-  formatTelegramHtml
+  formatTelegramHtml,
+  resetX402FeePayerCache
 } from "../dist/worker.mjs";
 
 const SECRET = "sharp-test-secret-0123456789abcdef";
@@ -192,6 +195,7 @@ function padAddress(address) {
 
 function baseLog({
   to = PAY_BASE,
+  from = "0x1111111111111111111111111111111111111111",
   amount = 5_000_000,
   contract = USDC_BASE
 } = {}) {
@@ -199,7 +203,7 @@ function baseLog({
     address: contract,
     topics: [
       TRANSFER_TOPIC,
-      padAddress("0x1111111111111111111111111111111111111111"),
+      padAddress(from),
       padAddress(to)
     ],
     data: "0x" + BigInt(amount).toString(16).padStart(64, "0")
@@ -208,6 +212,7 @@ function baseLog({
 
 function baseReceipt({
   to = PAY_BASE,
+  from = "0x1111111111111111111111111111111111111111",
   amount = 5_000_000,
   status = "0x1",
   logs
@@ -215,15 +220,15 @@ function baseReceipt({
   return {
     status,
     blockNumber: "0x123",
-    logs: logs || [baseLog({ to, amount })]
+    logs: logs || [baseLog({ to, from, amount })]
   };
 }
 
-function baseBlock(timestamp = Math.floor(Date.now() / 1000) - 3600) {
+function baseBlock(timestamp = Math.floor(Date.now() / 1000)) {
   return { timestamp: "0x" + timestamp.toString(16) };
 }
 
-function mockBaseRpc({ receipt = null, block = baseBlock(), status = 200 } = {}) {
+function mockBaseRpc({ receipt = null, block = baseBlock(), status = 200, blockStatus = 200 } = {}) {
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
     if (!url.includes("base")) throw new Error(`Unexpected fetch: ${url}`);
@@ -233,6 +238,7 @@ function mockBaseRpc({ receipt = null, block = baseBlock(), status = 200 } = {})
       return responseJson({ jsonrpc: "2.0", id: 1, result: receipt });
     }
     if (body.method === "eth_getBlockByNumber") {
+      if (blockStatus !== 200) return new Response("block rpc down", { status: blockStatus });
       return responseJson({ jsonrpc: "2.0", id: 1, result: block });
     }
     return responseJson({ jsonrpc: "2.0", id: 1, result: null });
@@ -241,22 +247,22 @@ function mockBaseRpc({ receipt = null, block = baseBlock(), status = 200 } = {})
 
 function solTx({
   owner = PAY_SOL,
+  payer = null,
+  feePayer = null,
   amount = 5_000_000,
   pre = 0,
   err = null,
-  blockTime = Math.floor(Date.now() / 1000) - 3600
+  blockTime = Math.floor(Date.now() / 1000)
 } = {}) {
-  const preBalances =
-    pre > 0
-      ? [
-          {
-            accountIndex: 0,
-            mint: USDC_SOL,
-            owner,
-            uiTokenAmount: { amount: String(pre), decimals: 6 }
-          }
-        ]
-      : [];
+  const preBalances = [];
+  if (pre > 0) {
+    preBalances.push({
+      accountIndex: 0,
+      mint: USDC_SOL,
+      owner,
+      uiTokenAmount: { amount: String(pre), decimals: 6 }
+    });
+  }
   const postBalances = [
     {
       accountIndex: 0,
@@ -265,11 +271,27 @@ function solTx({
       uiTokenAmount: { amount: String(pre + amount), decimals: 6 }
     }
   ];
+  if (payer) {
+    preBalances.push({
+      accountIndex: 1,
+      mint: USDC_SOL,
+      owner: payer,
+      uiTokenAmount: { amount: String(amount + 500_000), decimals: 6 }
+    });
+    postBalances.push({
+      accountIndex: 1,
+      mint: USDC_SOL,
+      owner: payer,
+      uiTokenAmount: { amount: "500000", decimals: 6 }
+    });
+  }
   return {
     slot: 123,
     blockTime,
     meta: { err, preTokenBalances: preBalances, postTokenBalances: postBalances },
-    transaction: {}
+    transaction: feePayer
+      ? { message: { accountKeys: [{ pubkey: feePayer, signer: true, writable: true }] } }
+      : {}
   };
 }
 
@@ -825,72 +847,273 @@ test("/api/disputes Pro tier gates, filters, caps at 50, and exports CSV", async
 });
 
 /* ------------------------------------------------------------------ */
-/* Base activation                                                     */
+/* 2-Step Signed Checkout & Base / Solana Activation Security          */
 /* ------------------------------------------------------------------ */
 
-test("Base: valid $5 payment issues a 7-day pass", async () => {
-  mockBaseRpc({ receipt: baseReceipt({ amount: 5_000_000 }), block: baseBlock() });
+async function createCheckout(body, env = ENV) {
+  const res = await worker.fetch(jsonRequest("/api/checkout", body), env);
+  const data = await res.json();
+  return { res, data };
+}
+
+test("POST /api/checkout creates stateless signed intent with 0 KV writes and validates inputs", async () => {
+  let kvGets = 0;
+  let kvPuts = 0;
+  const kvEnv = {
+    PRO_HMAC_SECRET: SECRET,
+    SHARP_KV: {
+      async get() {
+        kvGets += 1;
+        return null;
+      },
+      async put() {
+        kvPuts += 1;
+      }
+    }
+  };
+
+  const { res, data } = await createCheckout(
+    { chain: "base", plan: "pass7", payerAddress: "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01" },
+    kvEnv
+  );
+  assert.equal(res.status, 201);
+  assert.equal(data.ok, true);
+  assert.equal(kvGets, 0, "checkout must perform 0 KV reads");
+  assert.equal(kvPuts, 0, "checkout must perform 0 KV writes");
+  assert.match(data.intentId, /^pi_[0-9a-f]{16}$/);
+  assert.equal(data.chain, "base");
+  assert.equal(data.plan, "pass7");
+  assert.equal(data.receiver, PAY_BASE);
+  assert.equal(data.usdcContract, USDC_BASE);
+  assert.equal(data.payerAddress, "0xabcdef0123456789abcdef0123456789abcdef01");
+  assert.ok(data.exactAmountMicros >= 5_000_001 && data.exactAmountMicros <= 5_009_999);
+  assert.match(data.exactAmountUsdc, /^5\.00\d{4}$/);
+  assert.ok(data.expiresAtUnix > Math.floor(Date.now() / 1000) + 1700);
+
+  const verified = await verifyCheckoutToken(data.checkoutToken, SECRET);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.payload.exactAmountMicros, data.exactAmountMicros);
+
+  // Validation & fail-closed checks
+  const badChain = await createCheckout({ chain: "ethereum" }, kvEnv);
+  assert.equal(badChain.res.status, 400);
+  assert.equal(badChain.data.error.code, "invalid_chain");
+
+  const badPlan = await createCheckout({ chain: "base", plan: "lifetime" }, kvEnv);
+  assert.equal(badPlan.res.status, 400);
+  assert.equal(badPlan.data.error.code, "invalid_plan");
+
+  const badPayer = await createCheckout({ chain: "base", payerAddress: "not-an-address" }, kvEnv);
+  assert.equal(badPayer.res.status, 400);
+  assert.equal(badPayer.data.error.code, "invalid_payer_address");
+
+  const noSecret = await createCheckout({ chain: "base" }, {});
+  assert.equal(noSecret.res.status, 503);
+  assert.equal(noSecret.data.error.code, "signing_secret_missing");
+});
+
+test("Security: /api/activate rejects missing, tampered, wrong-secret, and expired checkoutTokens", async () => {
+  const txHash = "0x" + "1".repeat(64);
+
+  // 1) Missing checkoutToken -> 400 checkout_intent_required (no legacy bypass)
+  const unbound = await worker.fetch(jsonRequest("/api/activate", { chain: "base", txHash }), ENV);
+  assert.equal(unbound.status, 400);
+  assert.equal((await unbound.json()).error.code, "checkout_intent_required");
+
+  // 2) Tampered checkoutToken -> 403 invalid_checkout_token
+  const { data: chk } = await createCheckout({ chain: "base", plan: "pass7" });
+  const [pB64, sB64] = chk.checkoutToken.split(".");
+  const tamperedToken = `${pB64}.${sB64.slice(0, -2)}${sB64.endsWith("AA") ? "BB" : "AA"}`;
+  const tamperedRes = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: tamperedToken, txHash }),
+    ENV
+  );
+  assert.equal(tamperedRes.status, 403);
+  assert.equal((await tamperedRes.json()).error.code, "invalid_checkout_token");
+
+  // 3) Signed with wrong secret -> 403 invalid_checkout_token
+  const wrongSecretToken = await signCheckoutToken(
+    {
+      v: 1,
+      id: "pi_0123456789abcdef",
+      chain: "base",
+      plan: "pass7",
+      exactAmountMicros: 5_001_234,
+      payerAddress: null,
+      iat: Math.floor(Date.now() / 1000) - 5,
+      exp: Math.floor(Date.now() / 1000) + 1795,
+      n: "fedcba9876543210"
+    },
+    "wrong-secret-key"
+  );
+  const wrongRes = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: wrongSecretToken, txHash }),
+    ENV
+  );
+  assert.equal(wrongRes.status, 403);
+  assert.equal((await wrongRes.json()).error.code, "invalid_checkout_token");
+
+  // 4) Expired checkoutToken -> 410 intent_expired
+  const expiredToken = await signCheckoutToken(
+    {
+      v: 1,
+      id: "pi_abcdef0123456789",
+      chain: "base",
+      plan: "pass7",
+      exactAmountMicros: 5_001_234,
+      payerAddress: null,
+      iat: Math.floor(Date.now() / 1000) - 3600,
+      exp: Math.floor(Date.now() / 1000) - 10,
+      n: "0123456789abcdef"
+    },
+    SECRET
+  );
+  const expiredRes = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: expiredToken, txHash }),
+    ENV
+  );
+  assert.equal(expiredRes.status, 410);
+  assert.equal((await expiredRes.json()).error.code, "intent_expired");
+});
+
+test("Base: valid 2-step checkout ($5.00xxxx pass7) issues a 7-day pass", async () => {
+  const payer = "0x2222222222222222222222222222222222222222";
+  const { res: cRes, data: chk } = await createCheckout({
+    chain: "base",
+    plan: "pass7",
+    payerAddress: payer
+  });
+  assert.equal(cRes.status, 201);
+
+  mockBaseRpc({
+    receipt: baseReceipt({ amount: chk.exactAmountMicros, from: payer }),
+    block: baseBlock(Math.floor(Date.now() / 1000))
+  });
   const response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash: "0x" + "a".repeat(64) }),
+    jsonRequest("/api/activate", {
+      checkoutToken: chk.checkoutToken,
+      chain: "base",
+      txHash: "0x" + "a".repeat(64)
+    }),
     ENV
   );
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.tier, "pass");
   assert.equal(body.expiresInDays, 7);
-  assert.equal(body.amountUsdc, 5);
+  assert.equal(body.exactAmountMicros, chk.exactAmountMicros);
+  assert.equal(body.exactAmountUsdc, chk.exactAmountUsdc);
   assert.match(body.apiKey, /^sharp_/);
   const verified = await verifyKey(body.apiKey, SECRET);
   assert.equal(verified.ok, true);
   assert.equal(verified.payload.t, "pass");
 });
 
-test("Base: valid $15 payment issues a 30-day Pro pass", async () => {
-  mockBaseRpc({ receipt: baseReceipt({ amount: 15_000_000 }), block: baseBlock() });
+test("Base: valid 2-step checkout ($15.00xxxx pro30) issues a 30-day Pro pass", async () => {
+  const { data: chk } = await createCheckout({ chain: "base", plan: "pro30" });
+  mockBaseRpc({
+    receipt: baseReceipt({ amount: chk.exactAmountMicros }),
+    block: baseBlock(Math.floor(Date.now() / 1000))
+  });
   const response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash: "0x" + "b".repeat(64) }),
+    jsonRequest("/api/activate", {
+      checkoutToken: chk.checkoutToken,
+      txHash: "0x" + "b".repeat(64)
+    }),
     ENV
   );
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.tier, "pro");
   assert.equal(body.expiresInDays, 30);
-  assert.equal(body.amountUsdc, 15);
+  assert.equal(body.exactAmountMicros, chk.exactAmountMicros);
 });
 
-test("Base: wrong recipient, insufficient amount, failed tx, and not found are rejected", async () => {
+test("Base: wrong recipient, round/wrong amount, historical tx, wrong payer, missing block timestamp, failed tx, and not found are rejected", async () => {
   const txHash = "0x" + "c".repeat(64);
+  const boundPayer = "0x3333333333333333333333333333333333333333";
+  const { data: chk } = await createCheckout({
+    chain: "base",
+    plan: "pro30",
+    payerAddress: boundPayer
+  });
 
+  // Wrong recipient
   mockBaseRpc({
-    receipt: baseReceipt({ to: "0x" + "9".repeat(40), amount: 15_000_000 }),
+    receipt: baseReceipt({ to: "0x" + "9".repeat(40), from: boundPayer, amount: chk.exactAmountMicros }),
     block: baseBlock()
   });
   let response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
     ENV
   );
   assert.equal(response.status, 422);
   assert.equal((await response.json()).error.code, "wrong_recipient");
 
-  mockBaseRpc({ receipt: baseReceipt({ amount: 1_000_000 }), block: baseBlock() });
+  // Wrong payerAddress -> 422 payer_mismatch
+  mockBaseRpc({
+    receipt: baseReceipt({
+      from: "0x4444444444444444444444444444444444444444",
+      amount: chk.exactAmountMicros
+    }),
+    block: baseBlock()
+  });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
     ENV
   );
-  assert.equal(response.status, 402);
-  assert.equal((await response.json()).error.code, "insufficient_amount");
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "payer_mismatch");
 
+  // Round $15.000000 instead of exact $15.00xxxx -> 422 exact_amount_mismatch
+  mockBaseRpc({
+    receipt: baseReceipt({ from: boundPayer, amount: 15_000_000 }),
+    block: baseBlock()
+  });
+  response = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
+    ENV
+  );
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "exact_amount_mismatch");
+
+  // Historical tx predating checkout -> 422 tx_predates_checkout
+  mockBaseRpc({
+    receipt: baseReceipt({ from: boundPayer, amount: chk.exactAmountMicros }),
+    block: baseBlock(Math.floor(Date.now() / 1000) - 300)
+  });
+  response = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
+    ENV
+  );
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "tx_predates_checkout");
+
+  // Block timestamp RPC failure must FAIL CLOSED when checkout window is enforced
+  mockBaseRpc({
+    receipt: baseReceipt({ from: boundPayer, amount: chk.exactAmountMicros }),
+    blockStatus: 503
+  });
+  response = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
+    ENV
+  );
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error.code, "block_timestamp_unavailable");
+
+  // Reverted tx
   mockBaseRpc({ receipt: baseReceipt({ status: "0x0" }), block: baseBlock() });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
     ENV
   );
   assert.equal(response.status, 422);
   assert.equal((await response.json()).error.code, "tx_failed");
 
+  // Not found
   mockBaseRpc({ receipt: null, block: baseBlock() });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
     ENV
   );
   assert.equal(response.status, 404);
@@ -898,8 +1121,9 @@ test("Base: wrong recipient, insufficient amount, failed tx, and not found are r
 });
 
 test("Base: malformed hash and RPC outage fail closed", async () => {
+  const { data: chk } = await createCheckout({ chain: "base", plan: "pass7" });
   let response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash: "0x1234" }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: "0x1234" }),
     ENV
   );
   assert.equal(response.status, 400);
@@ -907,7 +1131,7 @@ test("Base: malformed hash and RPC outage fail closed", async () => {
 
   mockBaseRpc({ status: 503 });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash: "0x" + "d".repeat(64) }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: "0x" + "d".repeat(64) }),
     ENV
   );
   assert.equal(response.status, 502);
@@ -927,53 +1151,109 @@ test("Base: verifyBasePayment also works directly", async () => {
 /* ------------------------------------------------------------------ */
 
 const SOL_SIG = "5".repeat(88);
+const SOL_PAYER = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
 
-test("Solana: valid $5 SPL balance delta issues a 7-day pass", async () => {
-  mockSolanaRpc({ tx: solTx({ amount: 5_000_000, pre: 1_000_000 }) });
+test("Solana: valid 2-step checkout ($5.00xxxx pass7) issues a 7-day pass", async () => {
+  const { data: chk } = await createCheckout({
+    chain: "solana",
+    plan: "pass7",
+    payerAddress: SOL_PAYER
+  });
+  mockSolanaRpc({ tx: solTx({ amount: chk.exactAmountMicros, pre: 1_000_000, payer: SOL_PAYER }) });
   const response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.tier, "pass");
   assert.equal(body.expiresInDays, 7);
-  assert.equal(body.amountUsdc, 5);
+  assert.equal(body.exactAmountMicros, chk.exactAmountMicros);
 });
 
-test("Solana: valid $15 SPL balance delta issues a 30-day Pro pass", async () => {
-  mockSolanaRpc({ tx: solTx({ amount: 15_000_000, pre: 2_000_000 }) });
+test("Solana: valid 2-step checkout ($15.00xxxx pro30 via feePayer match) issues a 30-day Pro pass", async () => {
+  const { data: chk } = await createCheckout({
+    chain: "solana",
+    plan: "pro30",
+    payerAddress: SOL_PAYER
+  });
+  mockSolanaRpc({ tx: solTx({ amount: chk.exactAmountMicros, pre: 2_000_000, feePayer: SOL_PAYER }) });
   const response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.tier, "pro");
   assert.equal(body.expiresInDays, 30);
-  assert.equal(body.amountUsdc, 15);
+  assert.equal(body.exactAmountMicros, chk.exactAmountMicros);
 });
 
-test("Solana: wrong recipient, insufficient amount, failed tx, and not found are rejected", async () => {
-  mockSolanaRpc({ tx: solTx({ owner: "9".repeat(44), amount: 15_000_000 }) });
+test("Solana: wrong recipient, round/wrong amount, wrong payer, historical tx, missing blockTime, failed tx, and not found are rejected", async () => {
+  const { data: chk } = await createCheckout({
+    chain: "solana",
+    plan: "pro30",
+    payerAddress: SOL_PAYER
+  });
+
+  mockSolanaRpc({ tx: solTx({ owner: "9".repeat(44), amount: chk.exactAmountMicros, payer: SOL_PAYER }) });
   let response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
   assert.equal(response.status, 422);
   assert.equal((await response.json()).error.code, "wrong_recipient");
 
-  mockSolanaRpc({ tx: solTx({ amount: 1_000_000 }) });
+  // Wrong payer -> 422 payer_mismatch
+  mockSolanaRpc({
+    tx: solTx({
+      amount: chk.exactAmountMicros,
+      payer: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    })
+  });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
-  assert.equal(response.status, 402);
-  assert.equal((await response.json()).error.code, "insufficient_amount");
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "payer_mismatch");
+
+  // Round $15.000000 instead of exact $15.00xxxx -> 422 exact_amount_mismatch
+  mockSolanaRpc({ tx: solTx({ amount: 15_000_000, payer: SOL_PAYER }) });
+  response = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
+    ENV
+  );
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "exact_amount_mismatch");
+
+  // Historical tx before checkout -> 422 tx_predates_checkout
+  mockSolanaRpc({
+    tx: solTx({
+      amount: chk.exactAmountMicros,
+      payer: SOL_PAYER,
+      blockTime: Math.floor(Date.now() / 1000) - 300
+    })
+  });
+  response = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
+    ENV
+  );
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "tx_predates_checkout");
+
+  // Missing blockTime must FAIL CLOSED
+  mockSolanaRpc({ tx: solTx({ amount: chk.exactAmountMicros, payer: SOL_PAYER, blockTime: null }) });
+  response = await worker.fetch(
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
+    ENV
+  );
+  assert.equal(response.status, 422);
+  assert.equal((await response.json()).error.code, "block_timestamp_unavailable");
 
   mockSolanaRpc({ tx: solTx({ err: { InstructionError: [0, "Custom"] } }) });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
   assert.equal(response.status, 422);
@@ -981,7 +1261,7 @@ test("Solana: wrong recipient, insufficient amount, failed tx, and not found are
 
   mockSolanaRpc({ tx: null });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
   assert.equal(response.status, 404);
@@ -989,8 +1269,9 @@ test("Solana: wrong recipient, insufficient amount, failed tx, and not found are
 });
 
 test("Solana: malformed signature and RPC outage fail closed", async () => {
+  const { data: chk } = await createCheckout({ chain: "solana", plan: "pass7" });
   let response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: "0OIl" }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: "0OIl" }),
     ENV
   );
   assert.equal(response.status, 400);
@@ -998,7 +1279,7 @@ test("Solana: malformed signature and RPC outage fail closed", async () => {
 
   mockSolanaRpc({ status: 503 });
   response = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "solana", txHash: SOL_SIG }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash: SOL_SIG }),
     ENV
   );
   assert.equal(response.status, 502);
@@ -1013,8 +1294,9 @@ test("Solana: verifySolanaPayment also works directly", async () => {
   assert.equal(proof.chain, "solana");
 });
 
-test("optional KV replay protection idempotently returns the same key and blocks expired reuse", async () => {
+test("KV replay protection blocks ALL reuse with 409 tx_already_used and NEVER leaks apiKey", async () => {
   const store = new Map();
+  let putCount = 0;
   const kvEnv = {
     ...ENV,
     SHARP_KV: {
@@ -1022,43 +1304,41 @@ test("optional KV replay protection idempotently returns the same key and blocks
         return store.get(key) || null;
       },
       async put(key, value) {
+        putCount += 1;
         store.set(key, value);
       }
     }
   };
-  mockBaseRpc({ receipt: baseReceipt({ amount: 5_000_000 }), block: baseBlock() });
+
+  const { data: chk } = await createCheckout({ chain: "base", plan: "pass7" }, kvEnv);
+  assert.equal(putCount, 0, "POST /api/checkout must not write to KV");
+
+  mockBaseRpc({ receipt: baseReceipt({ amount: chk.exactAmountMicros }), block: baseBlock() });
   const txHash = "0x" + "f".repeat(64);
 
   const first = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
     kvEnv
   );
   assert.equal(first.status, 200);
   const firstBody = await first.json();
   assert.equal(firstBody.replayProtection, true);
   assert.equal(firstBody.replayed, false);
+  assert.equal(putCount, 1);
   assert.ok(store.has(`tx:base:${txHash.toLowerCase()}`));
+  assert.ok(!store.get(`tx:base:${txHash.toLowerCase()}`).includes(firstBody.apiKey));
 
+  // Second attempt with the same txHash (even immediately while key is active!) MUST return 409 and NEVER leak apiKey
   const second = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
+    jsonRequest("/api/activate", { checkoutToken: chk.checkoutToken, txHash }),
     kvEnv
   );
-  assert.equal(second.status, 200);
+  assert.equal(second.status, 409);
   const secondBody = await second.json();
-  assert.equal(secondBody.replayed, true);
-  assert.equal(secondBody.apiKey, firstBody.apiKey);
-  assert.equal(secondBody.expiresAt, firstBody.expiresAt);
-
-  // Once expired, reusing the same tx hash must fail closed with 409.
-  const stored = JSON.parse(store.get(`tx:base:${txHash.toLowerCase()}`));
-  stored.exp = Math.floor(Date.now() / 1000) - 10;
-  store.set(`tx:base:${txHash.toLowerCase()}`, JSON.stringify(stored));
-  const third = await worker.fetch(
-    jsonRequest("/api/activate", { chain: "base", txHash }),
-    kvEnv
-  );
-  assert.equal(third.status, 409);
-  assert.equal((await third.json()).error.code, "tx_already_used");
+  assert.equal(secondBody.ok, false);
+  assert.equal(secondBody.error.code, "tx_already_used");
+  assert.equal(secondBody.apiKey, undefined);
+  assert.ok(!JSON.stringify(secondBody).includes(firstBody.apiKey));
 });
 
 /* ------------------------------------------------------------------ */
@@ -1204,6 +1484,7 @@ test("discovery and health routes respond", async () => {
   assert.equal(openapi.status, 200);
   const openapiBody = await openapi.json();
   assert.equal(openapiBody.openapi, "3.1.0");
+  assert.ok(openapiBody.paths["/api/checkout"]);
   assert.ok(openapiBody.paths["/api/activate"]);
   assert.ok(openapiBody.paths["/api/pro/alerts"]);
   assert.ok(openapiBody.paths["/api/pro/alerts/test"]);
@@ -1215,6 +1496,7 @@ test("discovery and health routes respond", async () => {
   assert.match(llmsText, /# Sharp/);
   assert.match(llmsText, /OracleWatch/);
   assert.match(llmsText, /get_uma_disputes/);
+  assert.match(llmsText, /\/api\/checkout/);
 
   const robots = await worker.fetch(request("/robots.txt"), ENV);
   assert.match(await robots.text(), /Sitemap: https:\/\/sharp\.monis\.dpdns\.org\/sitemap\.xml/);
@@ -1765,6 +2047,383 @@ test("scheduled() dispatches deduped OracleWatch UMA alerts and honors umaAlerts
   assert.equal(second.umaAlertsSent, 0);
   assert.equal(second.umaDuplicatesSkipped, 2);
   assert.equal(sentPayloads.length, 2, "no duplicate UMA Discord webhooks on 2nd run");
+});
+
+test("x402 v2+v1 discovery (/.well-known/x402), 402 challenge, fail-closed verify/settle, Base & Solana whales+OracleWatch settlement, and replay protection", async () => {
+  __resetSnapshotCache();
+  __resetOracleWatchCache();
+  __resetMemoryStore();
+  resetX402FeePayerCache();
+
+  const { trades, markets } = twelveTrades();
+  const { disputed, proposed } = fifteenDisputes();
+  const { kv, map } = makeMockKv();
+  const env = {
+    ...ENV,
+    SHARP_KV: kv,
+    PUBLIC_BASE_URL: "https://sharp.monis.dpdns.org"
+  };
+  const liveFeePayer = "LivePayAIFeePayer11111111111111111111111111";
+  const buyerBase = "0x2222222222222222222222222222222222222222";
+  const baseTx = "0x" + "ab".repeat(32);
+  const solSig = "5SolanaX402SettledSig1111111111111111111111111111111";
+  const solSig2 = "5SolanaX402CsvSig11111111111111111111111111111111111";
+
+  let supportedCalls = 0;
+  let failSupported = false;
+  let verifyResponse = { isValid: true };
+  let settleResponse = null;
+  let throwOn = null;
+  const facilitatorCalls = [];
+
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (url.startsWith("https://facilitator.payai.network")) {
+      const path = new URL(url).pathname;
+      if (path === "/supported") {
+        supportedCalls += 1;
+        if (failSupported) return responseJson({ error: "down" }, 503);
+        return responseJson({
+          kinds: [
+            {
+              x402Version: 2,
+              scheme: "exact",
+              network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+              extra: { feePayer: liveFeePayer }
+            }
+          ]
+        });
+      }
+      facilitatorCalls.push({
+        path,
+        body: init?.body ? JSON.parse(init.body) : null
+      });
+      if (throwOn && path === `/${throwOn}`) {
+        throw new Error("facilitator network down");
+      }
+      if (path === "/verify") return responseJson(verifyResponse);
+      if (path === "/settle") {
+        return responseJson(
+          settleResponse ?? { success: true, transaction: baseTx, payer: buyerBase }
+        );
+      }
+      return responseJson({}, 404);
+    }
+    if (url.includes("data-api.polymarket.com/v2/trades")) {
+      return responseJson({
+        data: trades,
+        pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+      });
+    }
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      const parsed = new URL(url);
+      const status = parsed.searchParams.get("uma_resolution_status");
+      if (status === "disputed") return responseJson(disputed);
+      if (status === "proposed") return responseJson(proposed);
+      return responseJson(markets);
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  // 1) Discovery (0 KV writes, public 300s cache, live /supported feePayer)
+  const discRes = await worker.fetch(request("/.well-known/x402"), env);
+  assert.equal(discRes.status, 200);
+  assert.equal(discRes.headers.get("access-control-allow-origin"), "*");
+  assert.equal(discRes.headers.get("cache-control"), "public, max-age=300");
+  assert.match(discRes.headers.get("access-control-allow-headers"), /PAYMENT-SIGNATURE/);
+  assert.match(discRes.headers.get("access-control-allow-headers"), /X-PAYMENT/);
+  assert.match(discRes.headers.get("access-control-expose-headers"), /PAYMENT-REQUIRED/);
+  assert.match(discRes.headers.get("access-control-expose-headers"), /PAYMENT-RESPONSE/);
+  assert.match(discRes.headers.get("access-control-expose-headers"), /X-PAYMENT-RESPONSE/);
+  assert.equal(map.size, 0, "Discovery must perform 0 KV writes");
+  assert.equal(supportedCalls, 1);
+
+  const disc = await discRes.json();
+  assert.equal(disc.x402Version, 2);
+  assert.equal(disc.feePayer, liveFeePayer);
+  assert.deepEqual(disc.resources, ["https://sharp.monis.dpdns.org/api/x402/whales"]);
+  assert.equal(disc.endpoints.length, 1);
+  assert.equal(disc.endpoints[0].price.amountAtomic, "10000");
+  assert.equal(disc.endpoints[0].price.amountUsd, "0.01");
+  assert.equal(disc.endpoints[0].accepts.length, 2);
+  assert.equal(disc.endpoints[0].accepts[0].network, "eip155:8453");
+  assert.equal(disc.endpoints[0].accepts[0].amount, "10000");
+  assert.equal(disc.endpoints[0].accepts[0].asset, USDC_BASE);
+  assert.equal(disc.endpoints[0].accepts[0].payTo, PAY_BASE);
+  assert.deepEqual(
+    {
+      name: disc.endpoints[0].accepts[0].extra.name,
+      version: disc.endpoints[0].accepts[0].extra.version
+    },
+    { name: "USD Coin", version: "2" }
+  );
+  assert.equal(
+    disc.endpoints[0].accepts[1].network,
+    "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+  );
+  assert.equal(disc.endpoints[0].accepts[1].amount, "10000");
+  assert.equal(disc.endpoints[0].accepts[1].asset, USDC_SOL);
+  assert.equal(disc.endpoints[0].accepts[1].payTo, PAY_SOL);
+  assert.equal(disc.endpoints[0].accepts[1].extra.feePayer, liveFeePayer);
+
+  // 2) No payment header -> 402 + base64 PAYMENT-REQUIRED (0 KV writes)
+  const chalRes = await worker.fetch(request("/api/x402/whales"), env);
+  assert.equal(chalRes.status, 402);
+  const chalHeader = chalRes.headers.get("payment-required");
+  assert.ok(chalHeader, "402 response must include PAYMENT-REQUIRED header");
+  const decodedHeader = JSON.parse(Buffer.from(chalHeader, "base64").toString("utf8"));
+  const chalBody = await chalRes.json();
+  assert.equal(chalBody.x402Version, 2);
+  assert.equal(chalBody.resource.url, "https://sharp.monis.dpdns.org/api/x402/whales");
+  assert.equal(chalBody.accepts.length, 2);
+  assert.equal(chalBody.accepts[0].amount, "10000");
+  assert.equal(chalBody.accepts[1].amount, "10000");
+  assert.deepEqual(decodedHeader, chalBody);
+  assert.equal(map.size, 0, "402 challenge must perform 0 KV writes");
+  assert.equal(facilitatorCalls.length, 0);
+
+  // 3) Malformed base64 & unsupported network -> 402
+  const badB64Res = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": "%%%not-base64%%%" }
+    }),
+    env
+  );
+  assert.equal(badB64Res.status, 402);
+  assert.equal((await badB64Res.json()).error.code, "invalid_payment_payload");
+
+  const badNetHeader = Buffer.from(
+    JSON.stringify({ x402Version: 2, network: "eip155:137", payload: {} })
+  ).toString("base64");
+  const badNetRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": badNetHeader }
+    }),
+    env
+  );
+  assert.equal(badNetRes.status, 402);
+  assert.equal((await badNetRes.json()).error.code, "unsupported_network");
+
+  // 4) Invalid dataset filters are rejected before any verify/settle call
+  const baseSigHeader = Buffer.from(
+    JSON.stringify({
+      x402Version: 2,
+      accepted: { network: "eip155:8453", scheme: "exact" },
+      payload: { signature: "0xdeadbeef", payer: buyerBase }
+    })
+  ).toString("base64");
+  const badFilterRes = await worker.fetch(
+    request("/api/x402/whales?status=bogus", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(badFilterRes.status, 400);
+  assert.equal((await badFilterRes.json()).error.code, "invalid_status");
+  assert.equal(facilitatorCalls.length, 0);
+
+  // 5) Fail-closed verify (invalid, then network error) -> 402, 0 KV writes
+  verifyResponse = { isValid: false, invalidReason: "invalid_signature" };
+  const verifyFailRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(verifyFailRes.status, 402);
+  assert.equal((await verifyFailRes.json()).error.code, "payment_verification_failed");
+  assert.equal(map.size, 0, "Failed verify must perform 0 KV writes");
+
+  throwOn = "verify";
+  const verifyThrowRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(verifyThrowRes.status, 402);
+  assert.equal((await verifyThrowRes.json()).error.code, "payment_verification_failed");
+  throwOn = null;
+
+  // 6) Fail-closed settle (failure, missing tx, network error) -> 402, 0 KV writes
+  verifyResponse = { isValid: true };
+  settleResponse = { success: false, errorReason: "insufficient_funds" };
+  const settleFailRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(settleFailRes.status, 402);
+  assert.equal((await settleFailRes.json()).error.code, "payment_settlement_failed");
+
+  settleResponse = { success: true };
+  const missingTxRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(missingTxRes.status, 402);
+  assert.equal((await missingTxRes.json()).error.code, "payment_settlement_failed");
+  assert.equal(map.size, 0, "Failed settle must perform 0 KV writes");
+
+  throwOn = "settle";
+  const settleThrowRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(settleThrowRes.status, 402);
+  assert.equal((await settleThrowRes.json()).error.code, "payment_settlement_failed");
+  throwOn = null;
+
+  // 7) Valid Base v2 -> 200 + full Pro signals + OracleWatch disputes + PAYMENT-RESPONSE
+  settleResponse = {
+    success: true,
+    transaction: baseTx.toUpperCase(),
+    payer: buyerBase
+  };
+  facilitatorCalls.length = 0;
+  const baseRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(baseRes.status, 200);
+  assert.equal(baseRes.headers.get("cache-control"), "no-store");
+  assert.equal(facilitatorCalls.length, 2);
+  assert.equal(facilitatorCalls[0].path, "/verify");
+  assert.equal(facilitatorCalls[1].path, "/settle");
+  assert.equal(facilitatorCalls[0].body.x402Version, 2);
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.amount, "10000");
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.network, "eip155:8453");
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.asset, USDC_BASE);
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.payTo, PAY_BASE);
+  const baseReceiptHdr = baseRes.headers.get("payment-response");
+  assert.ok(baseReceiptHdr, "200 response must include PAYMENT-RESPONSE header");
+  const baseReceipt = JSON.parse(Buffer.from(baseReceiptHdr, "base64").toString("utf8"));
+  assert.equal(baseReceipt.success, true);
+  assert.equal(baseReceipt.transaction, baseTx);
+  assert.equal(baseReceipt.amount, "10000");
+  assert.equal(baseReceipt.asset, USDC_BASE);
+  assert.equal(baseReceipt.payTo, PAY_BASE);
+
+  const baseBody = await baseRes.json();
+  assert.equal(baseBody.ok, true);
+  assert.equal(baseBody.tier, "pro");
+  assert.equal(baseBody.access, "x402");
+  assert.equal(baseBody.paymentMethod, "x402");
+  assert.equal(baseBody.payment.chain, "base");
+  assert.equal(baseBody.payment.transaction, baseTx);
+  assert.equal(baseBody.payment.amountAtomic, "10000");
+  assert.equal(baseBody.payment.amountUsdc, 0.01);
+  assert.equal(baseBody.count, 12);
+  assert.equal(baseBody.signals.length, 12);
+  assert.equal(baseBody.signals[0].wallet.length, 42);
+  assert.ok(baseBody.signals[0].wallets.length >= 1);
+  assert.equal(baseBody.signals[0].redacted, undefined);
+  assert.ok(Array.isArray(baseBody.whaleClusters));
+  assert.ok(baseBody.whaleClusters.every((signal) => signal.kind === "cluster"));
+  assert.equal(baseBody.disputes.length, 15);
+  assert.equal(baseBody.oracleWatch.count, 15);
+  assert.equal(baseBody.oracleWatch.summary.disputedCount, 10);
+  assert.equal(baseBody.oracleWatch.summary.proposedCount, 5);
+  assert.equal(baseBody.oracleWatch.opportunities.length, 15);
+  assert.equal(map.size, 1);
+
+  // 8) Replay of the same settled Base txHash -> 409 tx_already_used
+  const replayRes = await worker.fetch(
+    request("/api/x402/whales", {
+      headers: { "PAYMENT-SIGNATURE": baseSigHeader }
+    }),
+    env
+  );
+  assert.equal(replayRes.status, 409);
+  const replayBody = await replayRes.json();
+  assert.equal(replayBody.error.code, "tx_already_used");
+  assert.equal(replayBody.signals, undefined);
+  assert.equal(map.size, 1);
+
+  // 9) Valid Solana v1 (legacy X-PAYMENT) with Pro filters -> 200 + full datasets + receipts
+  const solV1Header = Buffer.from(
+    JSON.stringify({
+      x402Version: 1,
+      network: "solana",
+      payload: { transaction: "base64-signed-sol-tx" }
+    })
+  ).toString("base64");
+  settleResponse = {
+    success: true,
+    transaction: solSig,
+    payer: "SolPayerWallet1111111111111111111111111111"
+  };
+  facilitatorCalls.length = 0;
+  const solRes = await worker.fetch(
+    request("/api/x402/whales?status=disputed&min_volume=205000&disputesLimit=5&limit=3", {
+      headers: { "X-PAYMENT": solV1Header }
+    }),
+    env
+  );
+  assert.equal(solRes.status, 200);
+  assert.equal(facilitatorCalls[0].body.x402Version, 1);
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.maxAmountRequired, "10000");
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.network, "solana");
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.asset, USDC_SOL);
+  assert.equal(facilitatorCalls[0].body.paymentRequirements.payTo, PAY_SOL);
+  assert.equal(
+    facilitatorCalls[0].body.paymentRequirements.extra.feePayer,
+    liveFeePayer
+  );
+  assert.ok(solRes.headers.get("payment-response"));
+  assert.ok(solRes.headers.get("x-payment-response"));
+  const solBody = await solRes.json();
+  assert.equal(solBody.payment.chain, "solana");
+  assert.equal(solBody.payment.version, 1);
+  assert.equal(solBody.payment.transaction, solSig);
+  assert.equal(solBody.payment.amountAtomic, "10000");
+  assert.equal(solBody.signals.length, 3);
+  assert.equal(solBody.disputes.length, 5);
+  assert.ok(
+    solBody.disputes.every(
+      (market) => market.status === "disputed" && market.volumeUsd >= 205000
+    )
+  );
+  assert.equal(solBody.oracleWatch.count, 5);
+  assert.equal(solBody.oracleWatch.filters.status, "disputed");
+  assert.equal(solBody.oracleWatch.filters.min_volume, 205000);
+  assert.equal(map.size, 2);
+
+  // 10) CSV export with PAYMENT-RESPONSE header
+  settleResponse = { success: true, transaction: solSig2 };
+  const csvRes = await worker.fetch(
+    request("/api/x402/whales?format=csv&dataset=disputes", {
+      headers: { "X-PAYMENT": solV1Header }
+    }),
+    env
+  );
+  assert.equal(csvRes.status, 200);
+  assert.match(csvRes.headers.get("content-type"), /text\/csv/);
+  assert.ok(csvRes.headers.get("payment-response"));
+  assert.ok(csvRes.headers.get("x-payment-response"));
+  assert.match(await csvRes.text(), /^rank,id,slug,question,status,disputeScore/);
+
+  // 11) Discovery falls back to the static PayAI feePayer when /supported fails
+  resetX402FeePayerCache();
+  failSupported = true;
+  const fallbackDisc = await (
+    await worker.fetch(request("/.well-known/x402"), env)
+  ).json();
+  assert.equal(fallbackDisc.feePayer, "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww");
+
+  // 12) Landing page mentions x402 agent billing
+  const landingHtml = await (await worker.fetch(request("/"), env)).text();
+  assert.match(landingHtml, /Automated Agent Billing \(x402\)/);
+  assert.match(landingHtml, /\/\.well-known\/x402/);
+  assert.match(landingHtml, /\/api\/x402\/whales/);
+  assert.match(landingHtml, /\$0\.01 USDC/);
 });
 
 /* ------------------------------------------------------------------ */

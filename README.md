@@ -7,6 +7,7 @@
 > **1-Click Execution:** Need to fund Polymarket (Polygon USDC) or swap SOL/Base collateral? Route non-custodially via [AgentRoute](https://route.monis.dpdns.org/?mode=bridge&fromChain=base&toChain=polygon&tokenIn=USDC&amount=100&src=sharp-gh) (`org.dpdns.monis/agentroute`).
 
 [![sharp-radar MCP server](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar)
+[![M8ven Trust](https://m8ven.ai/badge/mcp/adityawirawan002/sharp-radar)](https://m8ven.ai/mcp/adityawirawan002/sharp-radar?s=readme)
 
 **Prediction-market sharp-move, whale-cluster, UMA OracleWatch, and real-time Discord/Telegram push alerts SaaS (v2.1.0).**
 

@@ -34,6 +34,7 @@ const BASE_RPCS = [
   "https://base.llamarpc.com"
 ];
 const SOL_RPCS = [
+  "https://api.mainnet-beta.solana.com",
   "https://solana-rpc.publicnode.com",
   "https://solana.api.pocket.network"
 ];
@@ -46,6 +47,25 @@ const PRO_RAW = 15_000_000n; // 15 USDC
 const PASS_DAYS = 7;
 const PRO_DAYS = 30;
 const TX_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const CHECKOUT_TTL_SECONDS = 1800; // 30 minutes
+const BASE_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const BASE_TX_RE = /^0x[0-9a-fA-F]{64}$/;
+const SOLANA_TX_RE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+
+export const X402_FACILITATOR_URL = "https://facilitator.payai.network";
+export const X402_FALLBACK_FEE_PAYER = "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww";
+export const X402_BASE_NETWORK_V2 = "eip155:8453";
+export const X402_BASE_NETWORK_V1 = "base";
+export const X402_SOL_NETWORK_V2 = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+export const X402_SOL_NETWORK_V1 = "solana";
+export const X402_BASE_ASSET_EXTRA = Object.freeze({ name: "USD Coin", version: "2" });
+export const X402_MAX_TIMEOUT_SECONDS = 120;
+export const X402_FEE_PAYER_TTL_MS = 5 * 60 * 1000;
+export const X402_WHALES_PRICE_ATOMIC = "10000";
+export const X402_WHALES_PRICE_USDC = 0.01;
+const X402_WHALES_PATH = "/api/x402/whales";
+const X402_REPLAY_PREFIX = "x402:tx:";
 
 const PLANS = [
   {
@@ -78,7 +98,9 @@ const FLAG_ORDER = [
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
-  "access-control-allow-headers": "content-type,authorization,mcp-protocol-version",
+  "access-control-allow-headers":
+    "content-type,authorization,mcp-protocol-version,PAYMENT-SIGNATURE,X-PAYMENT",
+  "access-control-expose-headers": "PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
   "access-control-max-age": "86400"
 };
 
@@ -158,6 +180,33 @@ function formatUsdcRaw(raw) {
   return (Number(raw) / 10 ** USDC_DECIMALS).toFixed(2);
 }
 
+function formatExactUsdc(micros) {
+  const n = BigInt(micros);
+  const sign = n < 0n ? "-" : "";
+  const abs = n < 0n ? -n : n;
+  const whole = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, "0");
+  return `${sign}${whole}.${frac}`;
+}
+
+function randomHex(byteLen) {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomMicroSuffix() {
+  const buf = new Uint32Array(1);
+  const range = 9999;
+  const maxUnbiased = Math.floor(0x100000000 / range) * range;
+  let v;
+  do {
+    crypto.getRandomValues(buf);
+    v = buf[0];
+  } while (v >= maxUnbiased);
+  return (v % range) + 1;
+}
+
 function b64urlEncode(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let binary = "";
@@ -190,6 +239,30 @@ async function hmacSha256(secret, message) {
   );
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
   return new Uint8Array(signature);
+}
+
+async function hmacVerify(secret, message, signatureBytes) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+  return await crypto.subtle.verify(
+    "HMAC",
+    key,
+    signatureBytes,
+    new TextEncoder().encode(message)
+  );
+}
+
+function getCheckoutSecret(env) {
+  return String(env?.PRO_HMAC_SECRET || env?.SIGNING_SECRET || "").trim();
+}
+
+function getSigningSecret(env) {
+  return String(env?.SIGNING_SECRET || env?.PRO_HMAC_SECRET || "").trim();
 }
 
 async function sha256Hex(message) {
@@ -372,8 +445,9 @@ async function fetchJson(url, options = {}) {
   }
 }
 
-async function rpcRaw(url, method, params) {
+async function rpcRaw(url, method, params, fetchImpl = globalThis.fetch) {
   return fetchJson(url, {
+    fetchImpl,
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     headers: { "content-type": "application/json" },
@@ -381,12 +455,12 @@ async function rpcRaw(url, method, params) {
   });
 }
 
-async function rpcFirst(urls, method, params) {
+async function rpcFirst(urls, method, params, fetchImpl = globalThis.fetch) {
   let lastError = null;
   let sawNull = false;
   for (const url of urls) {
     try {
-      const body = await rpcRaw(url, method, params);
+      const body = await rpcRaw(url, method, params, fetchImpl);
       if (body?.error) {
         lastError = new Error(body.error.message || "RPC error");
         continue;
@@ -443,6 +517,140 @@ export async function verifyKey(token, secret, now = nowSec()) {
   return { ok: true, payload };
 }
 
+export async function signCheckoutToken(payload, secret) {
+  if (!secret) throw new Error("PRO_HMAC_SECRET or SIGNING_SECRET is required");
+  const payloadB64 = b64urlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const signature = await hmacSha256(secret, payloadB64);
+  return `${payloadB64}.${b64urlEncode(signature)}`;
+}
+
+export async function verifyCheckoutToken(token, secret, now = nowSec()) {
+  if (!token || typeof token !== "string") {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Invalid checkout token."
+    };
+  }
+  if (!secret) {
+    return {
+      ok: false,
+      status: 503,
+      code: "signing_secret_missing",
+      message: "Checkout verification is not configured."
+    };
+  }
+  const parts = token.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Malformed checkout token."
+    };
+  }
+  const [payloadB64, sigB64] = parts;
+  let signature;
+  try {
+    signature = b64urlDecode(sigB64);
+  } catch {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Malformed checkout token signature."
+    };
+  }
+  const validSig = await hmacVerify(secret, payloadB64, signature);
+  if (!validSig) {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Checkout token signature is invalid."
+    };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(payloadB64)));
+  } catch {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Malformed checkout token payload."
+    };
+  }
+  if (!payload || typeof payload !== "object" || payload.v !== 1) {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Unsupported checkout token version."
+    };
+  }
+  const planObj = PLANS.find((p) => p.id === payload.plan);
+  if (
+    typeof payload.id !== "string" ||
+    !payload.id.startsWith("pi_") ||
+    !["base", "solana"].includes(payload.chain) ||
+    !planObj ||
+    !Number.isSafeInteger(payload.exactAmountMicros) ||
+    !Number.isFinite(payload.iat) ||
+    !Number.isFinite(payload.exp) ||
+    payload.exp <= payload.iat
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Invalid checkout token fields."
+    };
+  }
+  const baseMicros = Number(planObj.raw);
+  if (payload.exactAmountMicros < baseMicros + 1 || payload.exactAmountMicros > baseMicros + 9999) {
+    return {
+      ok: false,
+      status: 403,
+      code: "invalid_checkout_token",
+      message: "Checkout amount is out of range."
+    };
+  }
+  if (payload.payerAddress !== null && payload.payerAddress !== undefined) {
+    if (typeof payload.payerAddress !== "string") {
+      return {
+        ok: false,
+        status: 403,
+        code: "invalid_checkout_token",
+        message: "Invalid checkout payerAddress."
+      };
+    }
+    const validPayer =
+      payload.chain === "base"
+        ? BASE_ADDRESS_RE.test(payload.payerAddress) &&
+          payload.payerAddress === payload.payerAddress.toLowerCase()
+        : SOLANA_ADDRESS_RE.test(payload.payerAddress);
+    if (!validPayer) {
+      return {
+        ok: false,
+        status: 403,
+        code: "invalid_checkout_token",
+        message: "Invalid checkout payerAddress format."
+      };
+    }
+  }
+  if (now > payload.exp) {
+    return {
+      ok: false,
+      status: 410,
+      code: "intent_expired",
+      message: "This checkout intent has expired. Generate a fresh checkout amount before paying."
+    };
+  }
+  return { ok: true, payload, plan: planObj };
+}
+
 async function authenticate(request, env) {
   const header = request.headers.get("authorization") || "";
   const match = header.match(/^Bearer\s+(sharp_[A-Za-z0-9_\-.]+)$/i);
@@ -454,7 +662,8 @@ async function authenticate(request, env) {
       message: "Provide a Sharp Pro key as Authorization: Bearer sharp_..."
     };
   }
-  if (!env.SIGNING_SECRET) {
+  const signingSecret = getSigningSecret(env);
+  if (!signingSecret) {
     return {
       ok: false,
       status: 503,
@@ -462,7 +671,7 @@ async function authenticate(request, env) {
       message: "Pro auth is not configured on this deployment."
     };
   }
-  const verified = await verifyKey(match[1], env.SIGNING_SECRET);
+  const verified = await verifyKey(match[1], signingSecret);
   if (!verified.ok) {
     return {
       ok: false,
@@ -1111,6 +1320,9 @@ async function getSnapshot(env) {
       return data;
     } catch (error) {
       snapshotCache.promise = null;
+      if (snapshotCache.data && Date.now() - snapshotCache.at < 600_000) {
+        return snapshotCache.data;
+      }
       throw error;
     }
   })();
@@ -1343,8 +1555,18 @@ function paymentFail(status, code, message, details) {
   return { ok: false, status, code, message, details };
 }
 
-export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+export async function verifyBasePayment(
+  txHash,
+  {
+    exactAmountMicros = null,
+    minTimestamp = null,
+    maxTimestamp = null,
+    payerAddress = null,
+    now = nowSec(),
+    fetchImpl = globalThis.fetch
+  } = {}
+) {
+  if (!BASE_TX_RE.test(txHash)) {
     return paymentFail(
       400,
       "invalid_tx_hash",
@@ -1354,7 +1576,7 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
 
   let receipt;
   try {
-    receipt = await rpcFirst(BASE_RPCS, "eth_getTransactionReceipt", [txHash]);
+    receipt = await rpcFirst(BASE_RPCS, "eth_getTransactionReceipt", [txHash], fetchImpl);
   } catch {
     return paymentFail(
       502,
@@ -1369,18 +1591,39 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
     return paymentFail(422, "tx_failed", "This transaction reverted on-chain.");
   }
 
+  const expectedPayer =
+    typeof payerAddress === "string" && payerAddress.trim()
+      ? payerAddress.trim().toLowerCase()
+      : null;
+
   let total = 0n;
+  let payerTotal = 0n;
+  const senders = new Set();
   for (const log of Array.isArray(receipt.logs) ? receipt.logs : []) {
     if (String(log.address || "").toLowerCase() !== USDC_BASE.toLowerCase()) continue;
     const topics = Array.isArray(log.topics) ? log.topics : [];
     if (String(topics[0] || "").toLowerCase() !== TRANSFER_TOPIC) continue;
     if (topics.length < 3) continue;
-    const to = `0x${String(topics[2]).slice(-40).toLowerCase()}`;
+    const fromTopic = String(topics[1] || "");
+    const toTopic = String(topics[2] || "");
+    if (!/^0x[0-9a-fA-F]{40,64}$/.test(fromTopic) || !/^0x[0-9a-fA-F]{40,64}$/.test(toTopic)) {
+      continue;
+    }
+    const from = `0x${fromTopic.slice(-40).toLowerCase()}`;
+    const to = `0x${toTopic.slice(-40).toLowerCase()}`;
     if (to !== PAY_BASE.toLowerCase()) continue;
+    let value;
     try {
-      total += BigInt(log.data || "0x0");
+      value = BigInt(log.data || "0x0");
     } catch {
       /* malformed log is ignored */
+      continue;
+    }
+    if (value <= 0n) continue;
+    total += value;
+    senders.add(from);
+    if (expectedPayer && from === expectedPayer) {
+      payerTotal += value;
     }
   }
 
@@ -1391,26 +1634,80 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
       "No USDC Transfer to the Sharp Base payTo address was found in this transaction."
     );
   }
-  if (total < MIN_PASS_RAW) {
+  if (expectedPayer && payerTotal === 0n) {
     return paymentFail(
-      402,
-      "insufficient_amount",
-      `Received ${formatUsdcRaw(total)} USDC; the minimum pass is 5 USDC.`,
-      { amountUsdc: Number(total) / 10 ** USDC_DECIMALS, requiredUsdc: 5 }
+      422,
+      "payer_mismatch",
+      "USDC transfer sender does not match the bound checkout payerAddress.",
+      { expectedPayer, observedSenders: [...senders] }
     );
   }
 
+  const matchedTotal = expectedPayer ? payerTotal : total;
+  if (exactAmountMicros !== null && exactAmountMicros !== undefined) {
+    const expectedRaw = BigInt(exactAmountMicros);
+    if (matchedTotal !== expectedRaw) {
+      return paymentFail(
+        422,
+        "exact_amount_mismatch",
+        `Received ${formatExactUsdc(matchedTotal)} USDC; checkout requires exact ${formatExactUsdc(expectedRaw)} USDC.`,
+        {
+          amountMicros: matchedTotal.toString(),
+          expectedAmountMicros: expectedRaw.toString(),
+          amountUsdc: formatExactUsdc(matchedTotal),
+          expectedAmountUsdc: formatExactUsdc(expectedRaw)
+        }
+      );
+    }
+  } else if (matchedTotal < MIN_PASS_RAW) {
+    return paymentFail(
+      402,
+      "insufficient_amount",
+      `Received ${formatUsdcRaw(matchedTotal)} USDC; the minimum pass is 5 USDC.`,
+      { amountUsdc: Number(matchedTotal) / 10 ** USDC_DECIMALS, requiredUsdc: 5 }
+    );
+  }
+
+  const requireTimestamp =
+    (minTimestamp !== null && minTimestamp !== undefined) ||
+    (maxTimestamp !== null && maxTimestamp !== undefined);
   let timestamp = 0;
+  let blockLookupFailed = false;
   try {
-    const block = await rpcFirst(BASE_RPCS, "eth_getBlockByNumber", [
-      receipt.blockNumber,
-      false
-    ]);
+    const block = await rpcFirst(
+      BASE_RPCS,
+      "eth_getBlockByNumber",
+      [receipt.blockNumber, false],
+      fetchImpl
+    );
     if (block?.timestamp) timestamp = Number(BigInt(block.timestamp));
   } catch {
-    /* timestamp is optional; receipt is still authoritative */
+    blockLookupFailed = true;
+  }
+  if (requireTimestamp && (blockLookupFailed || !Number.isFinite(timestamp) || timestamp <= 0)) {
+    return paymentFail(
+      502,
+      "block_timestamp_unavailable",
+      "Base block timestamp could not be verified. Try again in a moment."
+    );
   }
   if (timestamp) {
+    if (minTimestamp !== null && minTimestamp !== undefined && timestamp < minTimestamp) {
+      return paymentFail(
+        422,
+        "tx_predates_checkout",
+        "This transaction occurred before the checkout intent was created.",
+        { timestamp, minTimestamp }
+      );
+    }
+    if (maxTimestamp !== null && maxTimestamp !== undefined && timestamp > maxTimestamp) {
+      return paymentFail(
+        422,
+        "tx_after_checkout_expiry",
+        "This transaction occurred after the checkout intent expired.",
+        { timestamp, maxTimestamp }
+      );
+    }
     const age = now - timestamp;
     if (age > TX_MAX_AGE_SECONDS) {
       return paymentFail(
@@ -1428,15 +1725,27 @@ export async function verifyBasePayment(txHash, { now = nowSec() } = {}) {
     ok: true,
     chain: "base",
     txHash: txHash.toLowerCase(),
-    amountUsdc: Number(total) / 10 ** USDC_DECIMALS,
-    amountRaw: total.toString(),
+    amountUsdc: Number(matchedTotal) / 10 ** USDC_DECIMALS,
+    amountRaw: matchedTotal.toString(),
+    amountMicros: matchedTotal.toString(),
+    payer: expectedPayer || [...senders][0] || null,
     blockNumber: receipt.blockNumber,
     timestamp: timestamp || null
   };
 }
 
-export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
-  if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) {
+export async function verifySolanaPayment(
+  signature,
+  {
+    exactAmountMicros = null,
+    minTimestamp = null,
+    maxTimestamp = null,
+    payerAddress = null,
+    now = nowSec(),
+    fetchImpl = globalThis.fetch
+  } = {}
+) {
+  if (!SOLANA_TX_RE.test(signature)) {
     return paymentFail(
       400,
       "invalid_tx_hash",
@@ -1446,14 +1755,19 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
 
   let tx;
   try {
-    tx = await rpcFirst(SOL_RPCS, "getTransaction", [
-      signature,
-      {
-        encoding: "jsonParsed",
-        maxSupportedTransactionVersion: 0,
-        commitment: "confirmed"
-      }
-    ]);
+    tx = await rpcFirst(
+      SOL_RPCS,
+      "getTransaction",
+      [
+        signature,
+        {
+          encoding: "jsonParsed",
+          maxSupportedTransactionVersion: 0,
+          commitment: "confirmed"
+        }
+      ],
+      fetchImpl
+    );
   } catch {
     return paymentFail(
       502,
@@ -1470,10 +1784,10 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
 
   const pre = Array.isArray(tx.meta?.preTokenBalances) ? tx.meta.preTokenBalances : [];
   const post = Array.isArray(tx.meta?.postTokenBalances) ? tx.meta.postTokenBalances : [];
-  const balanceForPayTo = (balances) =>
+  const balanceForOwner = (balances, owner) =>
     balances.reduce((sum, balance) => {
       if (String(balance.mint || "") !== USDC_SOL) return sum;
-      if (String(balance.owner || "") !== PAY_SOL) return sum;
+      if (String(balance.owner || "") !== owner) return sum;
       try {
         return sum + BigInt(balance.uiTokenAmount?.amount || "0");
       } catch {
@@ -1481,7 +1795,7 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
       }
     }, 0n);
 
-  const delta = balanceForPayTo(post) - balanceForPayTo(pre);
+  const delta = balanceForOwner(post, PAY_SOL) - balanceForOwner(pre, PAY_SOL);
   if (delta <= 0n) {
     return paymentFail(
       422,
@@ -1489,7 +1803,59 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
       "No positive USDC balance delta to the Sharp Solana payTo address was found."
     );
   }
-  if (delta < MIN_PASS_RAW) {
+
+  const expectedPayer =
+    typeof payerAddress === "string" && payerAddress.trim() ? payerAddress.trim() : null;
+  const accountKeys = Array.isArray(tx.transaction?.message?.accountKeys)
+    ? tx.transaction.message.accountKeys
+    : [];
+  const firstKey = accountKeys[0];
+  const feePayer =
+    typeof firstKey === "string"
+      ? firstKey
+      : firstKey && typeof firstKey.pubkey === "string"
+        ? firstKey.pubkey
+        : "";
+
+  if (expectedPayer) {
+    const usdcOwners = new Set();
+    for (const balance of [...pre, ...post]) {
+      if (String(balance.mint || "") === USDC_SOL && balance.owner) {
+        usdcOwners.add(String(balance.owner));
+      }
+    }
+    const negativeOwners = new Set();
+    for (const owner of usdcOwners) {
+      if (balanceForOwner(post, owner) - balanceForOwner(pre, owner) < 0n) {
+        negativeOwners.add(owner);
+      }
+    }
+    if (!negativeOwners.has(expectedPayer) && feePayer !== expectedPayer) {
+      return paymentFail(
+        422,
+        "payer_mismatch",
+        "Solana transaction payer does not match the bound checkout payerAddress.",
+        { expectedPayer }
+      );
+    }
+  }
+
+  if (exactAmountMicros !== null && exactAmountMicros !== undefined) {
+    const expectedRaw = BigInt(exactAmountMicros);
+    if (delta !== expectedRaw) {
+      return paymentFail(
+        422,
+        "exact_amount_mismatch",
+        `Received ${formatExactUsdc(delta)} USDC; checkout requires exact ${formatExactUsdc(expectedRaw)} USDC.`,
+        {
+          amountMicros: delta.toString(),
+          expectedAmountMicros: expectedRaw.toString(),
+          amountUsdc: formatExactUsdc(delta),
+          expectedAmountUsdc: formatExactUsdc(expectedRaw)
+        }
+      );
+    }
+  } else if (delta < MIN_PASS_RAW) {
     return paymentFail(
       402,
       "insufficient_amount",
@@ -1498,8 +1864,37 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
     );
   }
 
-  const timestamp = Number(tx.blockTime || 0);
+  const requireTimestamp =
+    (minTimestamp !== null && minTimestamp !== undefined) ||
+    (maxTimestamp !== null && maxTimestamp !== undefined);
+  const timestamp =
+    typeof tx.blockTime === "number" && Number.isFinite(tx.blockTime) && tx.blockTime > 0
+      ? Math.floor(tx.blockTime)
+      : 0;
+  if (requireTimestamp && timestamp <= 0) {
+    return paymentFail(
+      422,
+      "block_timestamp_unavailable",
+      "Solana transaction is missing blockTime and cannot be verified against the checkout window."
+    );
+  }
   if (timestamp) {
+    if (minTimestamp !== null && minTimestamp !== undefined && timestamp < minTimestamp) {
+      return paymentFail(
+        422,
+        "tx_predates_checkout",
+        "This transaction occurred before the checkout intent was created.",
+        { timestamp, minTimestamp }
+      );
+    }
+    if (maxTimestamp !== null && maxTimestamp !== undefined && timestamp > maxTimestamp) {
+      return paymentFail(
+        422,
+        "tx_after_checkout_expiry",
+        "This transaction occurred after the checkout intent expired.",
+        { timestamp, maxTimestamp }
+      );
+    }
     const age = now - timestamp;
     if (age > TX_MAX_AGE_SECONDS) {
       return paymentFail(
@@ -1519,13 +1914,121 @@ export async function verifySolanaPayment(signature, { now = nowSec() } = {}) {
     txHash: signature,
     amountUsdc: Number(delta) / 10 ** USDC_DECIMALS,
     amountRaw: delta.toString(),
+    amountMicros: delta.toString(),
+    payer: expectedPayer || feePayer || null,
     slot: tx.slot || null,
     timestamp: timestamp || null
   };
 }
 
+async function handleCheckout(request, env) {
+  const checkoutSecret = getCheckoutSecret(env);
+  if (!checkoutSecret) {
+    return errorResponse(
+      503,
+      "signing_secret_missing",
+      "Checkout is not configured. Set PRO_HMAC_SECRET or SIGNING_SECRET."
+    );
+  }
+
+  let body;
+  try {
+    body = await readJson(request);
+  } catch (error) {
+    return errorResponse(error.status || 400, error.code || "invalid_json", error.message);
+  }
+
+  const chain = String(body.chain || "").trim().toLowerCase();
+  if (!["base", "solana"].includes(chain)) {
+    return errorResponse(400, "invalid_chain", "chain must be 'base' or 'solana'.");
+  }
+
+  const rawPlan =
+    body.plan === undefined || body.plan === null || body.plan === ""
+      ? "pro30"
+      : String(body.plan).trim();
+  const planObj = PLANS.find((p) => p.id === rawPlan);
+  if (!planObj) {
+    return errorResponse(
+      400,
+      "invalid_plan",
+      `plan must be one of: ${PLANS.map((p) => p.id).join(", ")}.`
+    );
+  }
+
+  let cleanPayer = null;
+  if (
+    body.payerAddress !== undefined &&
+    body.payerAddress !== null &&
+    String(body.payerAddress).trim() !== ""
+  ) {
+    const rawPayer = String(body.payerAddress).trim();
+    if (chain === "base") {
+      if (!BASE_ADDRESS_RE.test(rawPayer)) {
+        return errorResponse(
+          400,
+          "invalid_payer_address",
+          "Base payerAddress must be 0x followed by 40 hex characters."
+        );
+      }
+      cleanPayer = rawPayer.toLowerCase();
+    } else {
+      if (!SOLANA_ADDRESS_RE.test(rawPayer)) {
+        return errorResponse(
+          400,
+          "invalid_payer_address",
+          "Solana payerAddress must be a valid base58 public key (32–44 characters)."
+        );
+      }
+      cleanPayer = rawPayer;
+    }
+  }
+
+  const now = nowSec();
+  const expiresAtUnix = now + CHECKOUT_TTL_SECONDS;
+  const intentId = `pi_${randomHex(8)}`;
+  const exactAmountMicros = Number(planObj.raw) + randomMicroSuffix();
+  const exactAmountUsdc = formatExactUsdc(exactAmountMicros);
+  const payload = {
+    v: 1,
+    id: intentId,
+    chain,
+    plan: planObj.id,
+    exactAmountMicros,
+    payerAddress: cleanPayer,
+    iat: now,
+    exp: expiresAtUnix,
+    n: randomHex(8)
+  };
+  const checkoutToken = await signCheckoutToken(payload, checkoutSecret);
+
+  return jsonResponse(
+    {
+      ok: true,
+      checkoutToken,
+      intentId,
+      chain,
+      plan: planObj.id,
+      planName: planObj.name,
+      days: planObj.days,
+      receiver: chain === "base" ? PAY_BASE : PAY_SOL,
+      usdcContract: chain === "base" ? USDC_BASE : USDC_SOL,
+      exactAmountMicros,
+      exactAmountUsdc,
+      payerAddress: cleanPayer,
+      createdAt: new Date(now * 1000).toISOString(),
+      expiresAt: new Date(expiresAtUnix * 1000).toISOString(),
+      expiresAtUnix
+    },
+    201,
+    { "cache-control": "no-store" }
+  );
+}
+
 async function handleActivate(request, env) {
-  if (!env.SIGNING_SECRET) {
+  const checkoutSecret = getCheckoutSecret(env);
+  const signingSecret = getSigningSecret(env);
+  if (!checkoutSecret || !signingSecret) {
     return errorResponse(
       503,
       "signing_secret_missing",
@@ -1540,21 +2043,92 @@ async function handleActivate(request, env) {
     return errorResponse(error.status || 400, error.code || "invalid_json", error.message);
   }
 
-  const chain = String(body.chain || "").toLowerCase();
-  const txHash = String(body.txHash || body.tx || "").trim();
-  if (!["base", "solana"].includes(chain)) {
-    return errorResponse(400, "invalid_chain", "chain must be 'base' or 'solana'.");
+  const checkoutToken = typeof body.checkoutToken === "string" ? body.checkoutToken.trim() : "";
+  if (!checkoutToken) {
+    return errorResponse(
+      400,
+      "checkout_intent_required",
+      "checkoutToken is required. Call POST /api/checkout first to generate a unique exact USDC amount."
+    );
   }
+
+  const now = nowSec();
+  const verifiedCheckout = await verifyCheckoutToken(checkoutToken, checkoutSecret, now);
+  if (!verifiedCheckout.ok) {
+    return errorResponse(
+      verifiedCheckout.status,
+      verifiedCheckout.code,
+      verifiedCheckout.message
+    );
+  }
+
+  const intent = verifiedCheckout.payload;
+  const planObj = verifiedCheckout.plan;
+  const chain = intent.chain;
+  if (body.chain !== undefined && body.chain !== null && String(body.chain).trim() !== "") {
+    const providedChain = String(body.chain).trim().toLowerCase();
+    if (providedChain !== chain) {
+      return errorResponse(
+        400,
+        "chain_mismatch",
+        `Provided chain '${providedChain}' does not match checkout token chain '${chain}'.`
+      );
+    }
+  }
+
+  const txHash = String(body.txHash || body.tx || "").trim();
   if (!txHash) {
     return errorResponse(400, "missing_tx_hash", "Provide the USDC transfer txHash.");
   }
+  if (chain === "base" && !BASE_TX_RE.test(txHash)) {
+    return errorResponse(
+      400,
+      "invalid_tx_hash",
+      "Base transaction hash must be 0x followed by 64 hex characters."
+    );
+  }
+  if (chain === "solana" && !SOLANA_TX_RE.test(txHash)) {
+    return errorResponse(
+      400,
+      "invalid_tx_hash",
+      "Solana signature must be base58 and 64–88 characters long."
+    );
+  }
+
+  const hasKv = isKvBound(env);
+  const replayKey = `tx:${chain}:${txHash.toLowerCase()}`;
+  const legacyReplayKey = `sharp:tx:${chain}:${txHash.toLowerCase()}`;
+  try {
+    const seenRaw = (await kvGet(env, replayKey)) || (await kvGet(env, legacyReplayKey));
+    if (seenRaw) {
+      return errorResponse(
+        409,
+        "tx_already_used",
+        "This transaction has already been used to activate a Sharp key."
+      );
+    }
+  } catch {
+    return errorResponse(
+      503,
+      "replay_check_unavailable",
+      "Could not verify transaction replay state. Try again in a moment."
+    );
+  }
+
+  const verifyOpts = {
+    exactAmountMicros: intent.exactAmountMicros,
+    minTimestamp: intent.iat - 15,
+    maxTimestamp: intent.exp + 300,
+    payerAddress: intent.payerAddress || null,
+    now
+  };
 
   let proof;
   try {
     proof =
       chain === "base"
-        ? await verifyBasePayment(txHash)
-        : await verifySolanaPayment(txHash);
+        ? await verifyBasePayment(txHash, verifyOpts)
+        : await verifySolanaPayment(txHash, verifyOpts);
   } catch {
     return errorResponse(
       502,
@@ -1566,70 +2140,10 @@ async function handleActivate(request, env) {
     return errorResponse(proof.status, proof.code, proof.message, proof.details);
   }
 
-  const hasKv = isKvBound(env);
-  const replayKey = `tx:${chain}:${txHash.toLowerCase()}`;
-  const legacyReplayKey = `sharp:tx:${chain}:${txHash.toLowerCase()}`;
-  if (hasKv) {
-    try {
-      const seenRaw = (await env.SHARP_KV.get(replayKey)) || (await env.SHARP_KV.get(legacyReplayKey));
-      if (seenRaw) {
-        let seen = null;
-        try {
-          seen = JSON.parse(seenRaw);
-        } catch {
-          seen = null;
-        }
-        if (seen && typeof seen.apiKey === "string" && Number.isFinite(seen.exp)) {
-          if (seen.exp <= nowSec()) {
-            return errorResponse(
-              409,
-              "tx_already_used",
-              "This transaction's Sharp pass has already expired and cannot be reused."
-            );
-          }
-          return jsonResponse(
-            {
-              ok: true,
-              tier: seen.tier,
-              plan: seen.plan,
-              amountUsdc: seen.amountUsdc,
-              chain: seen.chain || chain,
-              txHash: seen.txHash || proof.txHash,
-              apiKey: seen.apiKey,
-              expiresAt: seen.expiresAt || new Date(seen.exp * 1000).toISOString(),
-              expiresInDays: seen.expiresInDays,
-              usage: {
-                authorization: `Bearer ${seen.apiKey}`,
-                endpoints: [
-                  "GET /api/pro/signals",
-                  "GET /api/pro/alerts",
-                  "POST /api/pro/alerts",
-                  "POST /mcp"
-                ]
-              },
-              replayProtection: true,
-              replayed: true,
-              note: "Returned existing key for this transaction (idempotent replay protection)."
-            },
-            200,
-            { "cache-control": "no-store" }
-          );
-        }
-        return errorResponse(
-          409,
-          "tx_already_used",
-          "This transaction has already been used to activate a Sharp key."
-        );
-      }
-    } catch {
-      /* KV read failed; fall through to stateless minting */
-    }
-  }
-
-  const tier = proof.amountUsdc >= 15 ? "pro" : "pass";
-  const days = tier === "pro" ? PRO_DAYS : PASS_DAYS;
-  const plan = tier === "pro" ? "$15 / 30 days" : "$5 / 7 days";
-  const issuedAt = nowSec();
+  const tier = planObj.id === "pro30" ? "pro" : "pass";
+  const days = planObj.days;
+  const plan = `$${planObj.priceUsd} / ${days} days`;
+  const issuedAt = now;
   const expires = issuedAt + days * 86400;
   const expiresAt = new Date(expires * 1000).toISOString();
   const amountUsdc = Number(proof.amountUsdc.toFixed(6));
@@ -1640,31 +2154,34 @@ async function handleActivate(request, env) {
     iat: issuedAt,
     chain,
     tx: txHash.toLowerCase(),
-    amt: amountUsdc
+    amt: amountUsdc,
+    intent: intent.id
   };
-  const apiKey = await signKey(payload, env.SIGNING_SECRET);
+  const apiKey = await signKey(payload, signingSecret);
 
-  if (hasKv) {
-    try {
-      await env.SHARP_KV.put(
-        replayKey,
-        JSON.stringify({
-          at: issuedAt,
-          exp: expires,
-          expiresAt,
-          expiresInDays: days,
-          tier,
-          plan,
-          amountUsdc,
-          chain,
-          txHash: proof.txHash,
-          apiKey
-        }),
-        { expirationTtl: TX_MAX_AGE_SECONDS }
-      );
-    } catch {
-      /* KV is optional; stateless keys still work without it */
-    }
+  try {
+    await kvPut(
+      env,
+      replayKey,
+      JSON.stringify({
+        at: issuedAt,
+        exp: expires,
+        expiresAt,
+        expiresInDays: days,
+        tier,
+        plan,
+        planId: planObj.id,
+        intentId: intent.id,
+        amountUsdc,
+        exactAmountMicros: intent.exactAmountMicros,
+        chain,
+        txHash: proof.txHash,
+        payerAddress: intent.payerAddress || null
+      }),
+      { expirationTtl: TX_MAX_AGE_SECONDS }
+    );
+  } catch {
+    /* KV is optional; stateless keys still work without it */
   }
 
   return jsonResponse(
@@ -1672,7 +2189,11 @@ async function handleActivate(request, env) {
       ok: true,
       tier,
       plan,
+      planId: planObj.id,
+      intentId: intent.id,
       amountUsdc,
+      exactAmountMicros: intent.exactAmountMicros,
+      exactAmountUsdc: formatExactUsdc(intent.exactAmountMicros),
       chain,
       txHash: proof.txHash,
       apiKey,
@@ -1694,6 +2215,622 @@ async function handleActivate(request, env) {
     200,
     { "cache-control": "no-store" }
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* x402 v2+v1 Pay-Per-Call Micro-Payment Endpoint & Discovery          */
+/* ------------------------------------------------------------------ */
+
+let x402FeePayerCache = { value: null, expiresAt: 0 };
+
+export function resetX402FeePayerCache() {
+  x402FeePayerCache = { value: null, expiresAt: 0 };
+}
+
+function x402Base64EncodeUtf8(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  let binary = "";
+  const chunk = 0x2000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function x402Base64DecodeUtf8(value) {
+  const binary = atob(String(value || "").trim());
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function x402Base64Json(obj) {
+  return x402Base64EncodeUtf8(JSON.stringify(obj));
+}
+
+function x402DecodeJsonBase64(raw) {
+  return JSON.parse(x402Base64DecodeUtf8(raw));
+}
+
+async function x402FetchJson(url, init = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort("timeout"), timeoutMs);
+  try {
+    const res = await globalThis.fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { ok: res.ok, status: res.status, json, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractX402SolanaFeePayer(supported) {
+  const kinds = Array.isArray(supported?.kinds) ? supported.kinds : [];
+  const v2 = kinds.find(
+    (k) =>
+      k &&
+      k.x402Version === 2 &&
+      k.scheme === "exact" &&
+      k.network === X402_SOL_NETWORK_V2 &&
+      typeof k.extra?.feePayer === "string" &&
+      k.extra.feePayer.trim()
+  );
+  if (v2) return v2.extra.feePayer.trim();
+  const v1 = kinds.find(
+    (k) =>
+      k &&
+      k.x402Version === 1 &&
+      k.scheme === "exact" &&
+      k.network === X402_SOL_NETWORK_V1 &&
+      typeof k.extra?.feePayer === "string" &&
+      k.extra.feePayer.trim()
+  );
+  if (v1) return v1.extra.feePayer.trim();
+  return null;
+}
+
+export async function getX402FeePayer(options = {}) {
+  const nowMs = options.nowMs ?? Date.now();
+  if (!options.force && x402FeePayerCache.value && x402FeePayerCache.expiresAt > nowMs) {
+    return { feePayer: x402FeePayerCache.value, source: "cache" };
+  }
+  const facilitator = String(options.facilitatorUrl || X402_FACILITATOR_URL).replace(/\/+$/, "");
+  try {
+    const res = await x402FetchJson(
+      `${facilitator}/supported`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": USER_AGENT
+        }
+      },
+      5000
+    );
+    const feePayer = res.ok ? extractX402SolanaFeePayer(res.json) : null;
+    if (feePayer) {
+      x402FeePayerCache = { value: feePayer, expiresAt: nowMs + X402_FEE_PAYER_TTL_MS };
+      return { feePayer, source: "live" };
+    }
+  } catch {
+    // Fall through to cached or static fallback feePayer.
+  }
+  return {
+    feePayer: x402FeePayerCache.value || X402_FALLBACK_FEE_PAYER,
+    source: x402FeePayerCache.value ? "stale-cache" : "fallback"
+  };
+}
+
+function x402WhalesDescription() {
+  return "Sharp Pro Per-Call Dataset: full Polymarket whale trades & multi-wallet convergence clusters plus full UMA OracleWatch dispute/proposal opportunities (up to 50 each).";
+}
+
+function buildX402Accept(resourceUrl, feePayer, chain, version = 2) {
+  const description = x402WhalesDescription();
+  const atomic = X402_WHALES_PRICE_ATOMIC;
+  if (chain === "base") {
+    if (version === 1) {
+      return {
+        scheme: "exact",
+        network: X402_BASE_NETWORK_V1,
+        maxAmountRequired: atomic,
+        resource: resourceUrl,
+        description,
+        mimeType: "application/json",
+        payTo: PAY_BASE,
+        maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+        asset: USDC_BASE,
+        extra: { ...X402_BASE_ASSET_EXTRA }
+      };
+    }
+    return {
+      scheme: "exact",
+      network: X402_BASE_NETWORK_V2,
+      amount: atomic,
+      asset: USDC_BASE,
+      payTo: PAY_BASE,
+      maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+      extra: {
+        ...X402_BASE_ASSET_EXTRA,
+        mimeType: "application/json",
+        resource: resourceUrl,
+        description
+      }
+    };
+  }
+  if (version === 1) {
+    return {
+      scheme: "exact",
+      network: X402_SOL_NETWORK_V1,
+      maxAmountRequired: atomic,
+      resource: resourceUrl,
+      description,
+      mimeType: "application/json",
+      payTo: PAY_SOL,
+      maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+      asset: USDC_SOL,
+      extra: { feePayer }
+    };
+  }
+  return {
+    scheme: "exact",
+    network: X402_SOL_NETWORK_V2,
+    amount: atomic,
+    asset: USDC_SOL,
+    payTo: PAY_SOL,
+    maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+    extra: {
+      feePayer,
+      mimeType: "application/json",
+      resource: resourceUrl,
+      description
+    }
+  };
+}
+
+function buildX402ChallengePayload(resourceUrl, feePayer) {
+  const description = x402WhalesDescription();
+  const baseAccept = buildX402Accept(resourceUrl, feePayer, "base", 2);
+  const solanaAccept = buildX402Accept(resourceUrl, feePayer, "solana", 2);
+  return {
+    x402Version: 2,
+    error: "Payment required",
+    resource: {
+      url: resourceUrl,
+      description,
+      mimeType: "application/json"
+    },
+    accepts: [baseAccept, solanaAccept],
+    extensions: {
+      bazaar: {
+        info: {
+          input: { type: "http", method: "GET", queryParams: { limit: "25" } },
+          output: { type: "json", example: { tier: "pro", count: 25, clusters: [{ question: "BTC > $100k", side: "YES", smartWallets: 9, convictionScore: 84 }] } }
+        },
+        schema: {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          type: "object",
+          properties: {
+            input: { type: "object", properties: { type: { const: "http" }, method: { enum: ["GET"] } }, required: ["type", "method"] },
+            output: { type: "object", properties: { type: { const: "json" } }, required: ["type"] }
+          },
+          required: ["input"]
+        }
+      }
+    }
+  };
+}
+
+function normalizeX402PayloadNetwork(paymentPayload) {
+  const raw = paymentPayload?.network ?? paymentPayload?.accepted?.network ?? null;
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  const lower = s.toLowerCase();
+  if (lower === X402_BASE_NETWORK_V1 || lower === X402_BASE_NETWORK_V2) {
+    return "base";
+  }
+  if (lower === X402_SOL_NETWORK_V1 || s === X402_SOL_NETWORK_V2) {
+    return "solana";
+  }
+  return null;
+}
+
+function detectX402Version(headerName, paymentPayload) {
+  if (paymentPayload?.x402Version === 1) return 1;
+  if (paymentPayload?.x402Version === 2) return 2;
+  return headerName === "X-PAYMENT" ? 1 : 2;
+}
+
+async function handleX402Discovery(request, env) {
+  const reqUrl = new URL(request.url);
+  const publicBase = (env?.PUBLIC_BASE_URL || reqUrl.origin || BASE_URL).replace(/\/+$/, "");
+  const fee = await getX402FeePayer();
+  const resourceUrl = `${publicBase}${X402_WHALES_PATH}`;
+  const description = x402WhalesDescription();
+  const endpoint = {
+    id: "whales",
+    name: "Sharp Pro Whale Clusters + UMA OracleWatch Dataset (Per-Call)",
+    method: "GET",
+    url: resourceUrl,
+    description,
+    price: {
+      amountAtomic: X402_WHALES_PRICE_ATOMIC,
+      amountUsd: X402_WHALES_PRICE_USDC.toFixed(2),
+      asset: "USDC",
+      decimals: USDC_DECIMALS
+    },
+    accepts: [
+      buildX402Accept(resourceUrl, fee.feePayer, "base", 2),
+      buildX402Accept(resourceUrl, fee.feePayer, "solana", 2)
+    ]
+  };
+
+  return jsonResponse(
+    {
+      version: 1,
+      x402Version: 2,
+      kind: "resource-server",
+      service: SERVICE,
+      name: "Sharp",
+      serviceVersion: VERSION,
+      description:
+        "Pay-per-call x402 USDC micro-payment endpoint for the full Sharp Pro Polymarket whale clusters and UMA OracleWatch disputes dataset ($0.01 per call) on Base Mainnet and Solana Mainnet.",
+      facilitator: X402_FACILITATOR_URL,
+      feePayer: fee.feePayer,
+      scheme: "exact",
+      maxTimeoutSeconds: X402_MAX_TIMEOUT_SECONDS,
+      networks: [X402_BASE_NETWORK_V2, X402_SOL_NETWORK_V2, X402_BASE_NETWORK_V1, X402_SOL_NETWORK_V1],
+      payToByChain: {
+        base: PAY_BASE,
+        solana: PAY_SOL
+      },
+      assetsByChain: {
+        base: USDC_BASE,
+        solana: USDC_SOL
+      },
+      headers: {
+        paymentSignature: "PAYMENT-SIGNATURE",
+        legacyPayment: "X-PAYMENT",
+        paymentRequired: "PAYMENT-REQUIRED",
+        paymentResponse: "PAYMENT-RESPONSE",
+        legacyPaymentResponse: "X-PAYMENT-RESPONSE"
+      },
+      resources: [resourceUrl],
+      endpoints: [endpoint],
+      instructions:
+        "GET /api/x402/whales without a PAYMENT-SIGNATURE header to receive HTTP 402 + base64 PAYMENT-REQUIRED challenge. Sign the Base (eip155:8453) or Solana (solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp) USDC payment and retry with PAYMENT-SIGNATURE to receive the full Pro whale-cluster and UMA OracleWatch dataset in one atomic request."
+    },
+    200,
+    {
+      "cache-control": "public, max-age=300"
+    }
+  );
+}
+
+async function handleX402Whales(request, env) {
+  const reqUrl = new URL(request.url);
+  const publicBase = (env?.PUBLIC_BASE_URL || reqUrl.origin || BASE_URL).replace(/\/+$/, "");
+  const resourceUrl = `${publicBase}${X402_WHALES_PATH}`;
+  const facilitator = X402_FACILITATOR_URL;
+  const sigHeader = request.headers.get("PAYMENT-SIGNATURE");
+  const legacyHeader = request.headers.get("X-PAYMENT");
+  const rawPayment = sigHeader || legacyHeader;
+  const fee = await getX402FeePayer();
+
+  if (!rawPayment || request.method === "HEAD") {
+    const challenge = buildX402ChallengePayload(resourceUrl, fee.feePayer);
+    const res = jsonResponse(challenge, 402, {
+      "PAYMENT-REQUIRED": x402Base64Json(challenge),
+      "cache-control": "no-store"
+    });
+    return request.method === "HEAD" ? new Response(null, { status: 402, headers: res.headers }) : res;
+  }
+
+  let paymentPayload;
+  try {
+    paymentPayload = x402DecodeJsonBase64(rawPayment);
+  } catch {
+    return errorResponse(
+      402,
+      "invalid_payment_payload",
+      "Malformed payment header: expected base64-encoded JSON."
+    );
+  }
+  if (!paymentPayload || typeof paymentPayload !== "object" || Array.isArray(paymentPayload)) {
+    return errorResponse(
+      402,
+      "invalid_payment_payload",
+      "Malformed payment payload: expected a JSON object."
+    );
+  }
+
+  const chain = normalizeX402PayloadNetwork(paymentPayload);
+  if (!chain) {
+    return errorResponse(
+      402,
+      "unsupported_network",
+      `Unsupported payment network. Expected Base (${X402_BASE_NETWORK_V2}) or Solana (${X402_SOL_NETWORK_V2}).`
+    );
+  }
+
+  // Validate optional dataset filters before any payment verification or settlement.
+  const sp = reqUrl.searchParams;
+  const status = String(sp.get("status") || "all").trim().toLowerCase();
+  if (!["all", "disputed", "proposed"].includes(status)) {
+    return errorResponse(400, "invalid_status", "status must be one of: all, disputed, proposed.");
+  }
+  const minVolume = optionalNumberParam(sp, "min_volume");
+  if (!minVolume.ok) {
+    return errorResponse(400, "invalid_min_volume", "min_volume must be a non-negative number.");
+  }
+  const minSpread = optionalNumberParam(sp, "min_spread");
+  if (!minSpread.ok) {
+    return errorResponse(400, "invalid_min_spread", "min_spread must be a non-negative number.");
+  }
+  const dataset = String(sp.get("dataset") || "signals").trim().toLowerCase();
+  if (!["signals", "disputes"].includes(dataset)) {
+    return errorResponse(400, "invalid_dataset", "dataset must be one of: signals, disputes.");
+  }
+  const signalLimit = intParam(sp.get("limit"), 50, 1, 50);
+  const disputeLimit = intParam(sp.get("disputesLimit") ?? sp.get("disputeLimit"), 50, 1, 50);
+
+  const version = detectX402Version(sigHeader ? "PAYMENT-SIGNATURE" : "X-PAYMENT", paymentPayload);
+  const paymentRequirements = buildX402Accept(resourceUrl, fee.feePayer, chain, version);
+
+  let verify;
+  try {
+    verify = await x402FetchJson(
+      `${facilitator}/verify`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": USER_AGENT
+        },
+        body: JSON.stringify({
+          x402Version: version,
+          paymentPayload,
+          paymentRequirements
+        })
+      },
+      10000
+    );
+  } catch (err) {
+    return errorResponse(
+      402,
+      "payment_verification_failed",
+      `Facilitator verify failed: ${err?.message || "network error"}`
+    );
+  }
+
+  if (!verify.ok || !verify.json || verify.json.isValid !== true) {
+    const reason =
+      verify.json?.invalidReason ||
+      verify.json?.error ||
+      `Facilitator verify returned HTTP ${verify.status}`;
+    return errorResponse(402, "payment_verification_failed", `Payment verification failed: ${reason}`, {
+      invalidReason: reason
+    });
+  }
+
+  // Load both live datasets before settlement so upstream outages never charge the caller.
+  const [snapshotResult, watchResult] = await Promise.allSettled([
+    getSnapshot(env),
+    loadOracleWatch(env)
+  ]);
+  if (snapshotResult.status !== "fulfilled" || watchResult.status !== "fulfilled") {
+    const reason =
+      snapshotResult.status === "rejected"
+        ? String(snapshotResult.reason?.message || snapshotResult.reason)
+        : String(watchResult.reason?.message || watchResult.reason);
+    return errorResponse(
+      502,
+      "upstream_unavailable",
+      "Polymarket data is temporarily unavailable. Try again in a moment.",
+      { detail: reason.slice(0, 180) }
+    );
+  }
+  const snapshot = snapshotResult.value;
+  const watch = watchResult.value;
+
+  let settle;
+  try {
+    settle = await x402FetchJson(
+      `${facilitator}/settle`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": USER_AGENT
+        },
+        body: JSON.stringify({
+          x402Version: version,
+          paymentPayload,
+          paymentRequirements
+        })
+      },
+      12000
+    );
+  } catch (err) {
+    return errorResponse(
+      402,
+      "payment_settlement_failed",
+      `Facilitator settle failed: ${err?.message || "network error"}`
+    );
+  }
+
+  const rawTxHash = String(settle.json?.transaction || settle.json?.txHash || "").trim();
+  if (!settle.ok || !settle.json || settle.json.success !== true || !rawTxHash) {
+    const reason =
+      settle.json?.errorReason ||
+      settle.json?.error ||
+      (!rawTxHash
+        ? "missing_settlement_tx_hash"
+        : `Facilitator settle returned HTTP ${settle.status}`);
+    return errorResponse(402, "payment_settlement_failed", `Payment settlement failed: ${reason}`, {
+      settlementFailure: reason
+    });
+  }
+
+  const normalizedTxHash = chain === "base" ? rawTxHash.toLowerCase() : rawTxHash;
+  const replayKey = `${X402_REPLAY_PREFIX}${chain}:${normalizedTxHash}`;
+
+  let seen;
+  try {
+    seen = await kvGet(env, replayKey);
+  } catch {
+    return errorResponse(
+      503,
+      "replay_store_unavailable",
+      "Replay protection store is temporarily unavailable. Try again shortly."
+    );
+  }
+  if (seen) {
+    return errorResponse(
+      409,
+      "tx_already_used",
+      "This settled transaction has already been redeemed."
+    );
+  }
+
+  const now = nowSec();
+  try {
+    await kvPut(
+      env,
+      replayKey,
+      {
+        at: now,
+        chain,
+        txHash: normalizedTxHash,
+        resource: resourceUrl,
+        amountAtomic: X402_WHALES_PRICE_ATOMIC,
+        version
+      },
+      { expirationTtl: TX_MAX_AGE_SECONDS }
+    );
+  } catch {
+    return errorResponse(
+      503,
+      "replay_store_unavailable",
+      "Could not persist replay protection record. Try again shortly."
+    );
+  }
+
+  const matched = filterSignals(snapshot.signals, sp);
+  const selected = matched.slice(0, signalLimit).map((signal) => publicSignal(signal, { pro: true }));
+  const disputes = watch.opportunities
+    .filter((market) => status === "all" || market.status === status)
+    .filter((market) => market.volumeUsd >= minVolume.value)
+    .filter((market) => market.challengeSpreadPct >= minSpread.value)
+    .slice(0, disputeLimit);
+
+  const receiptNetwork =
+    chain === "base"
+      ? version === 1
+        ? X402_BASE_NETWORK_V1
+        : X402_BASE_NETWORK_V2
+      : version === 1
+        ? X402_SOL_NETWORK_V1
+        : X402_SOL_NETWORK_V2;
+  const payer = settle.json.payer || paymentPayload?.payload?.payer || null;
+  const receipt = {
+    success: true,
+    x402Version: version,
+    network: receiptNetwork,
+    transaction: normalizedTxHash,
+    payer,
+    amount: X402_WHALES_PRICE_ATOMIC,
+    asset: chain === "base" ? USDC_BASE : USDC_SOL,
+    payTo: chain === "base" ? PAY_BASE : PAY_SOL,
+    settledAt: new Date(now * 1000).toISOString()
+  };
+  const receiptHeader = x402Base64Json(receipt);
+  const responseHeaders = {
+    "PAYMENT-RESPONSE": receiptHeader,
+    "cache-control": "no-store"
+  };
+  if (version === 1 || legacyHeader) {
+    responseHeaders["X-PAYMENT-RESPONSE"] = receiptHeader;
+  }
+
+  if (String(sp.get("format") || "").toLowerCase() === "csv") {
+    return dataset === "disputes"
+      ? disputesCsvResponse(disputes, responseHeaders)
+      : csvResponse(selected, responseHeaders);
+  }
+
+  const response = {
+    ok: true,
+    service: SERVICE,
+    version: VERSION,
+    tier: "pro",
+    access: "x402",
+    paymentMethod: "x402",
+    payment: {
+      version,
+      chain,
+      network: receiptNetwork,
+      transaction: normalizedTxHash,
+      payer,
+      amountAtomic: X402_WHALES_PRICE_ATOMIC,
+      amountUsdc: X402_WHALES_PRICE_USDC,
+      asset: receipt.asset,
+      payTo: receipt.payTo
+    },
+    generatedAt: snapshot.stats.generatedAt,
+    fetchedAt: snapshot.fetchedAt,
+    windowSeconds: snapshot.stats.windowSeconds,
+    stats: {
+      ...snapshot.stats,
+      matched: matched.length,
+      returned: selected.length,
+      available: snapshot.signals.length
+    },
+    sources: snapshot.sources,
+    filters: {
+      minUsd: Number(sp.get("minUsd") || 0) || 0,
+      minScore: Number(sp.get("minScore") || 0) || 0,
+      query: sp.get("query") || "",
+      kind: sp.get("kind") || "",
+      flag: sp.get("flag") || ""
+    },
+    count: selected.length,
+    signals: selected,
+    whaleClusters: selected.filter((signal) => signal.kind === "cluster"),
+    oracleWatch: {
+      updatedAt: watch.summary.updatedAt,
+      fetchedAt: watch.fetchedAt,
+      summary: {
+        ...watch.summary,
+        returned: disputes.length,
+        available: watch.opportunities.length
+      },
+      sources: watch.sources,
+      filters: {
+        status,
+        min_volume: minVolume.value,
+        min_spread: minSpread.value,
+        limit: disputeLimit
+      },
+      count: disputes.length,
+      opportunities: disputes
+    },
+    disputes,
+    disclaimer:
+      "Public read-only prediction-market analytics. Not financial advice. No trading, custody, or execution."
+  };
+
+  return jsonResponse(response, 200, responseHeaders);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2548,7 +3685,7 @@ function optionalNumberParam(params, name) {
   return { ok: true, value };
 }
 
-function disputesCsvResponse(markets) {
+function disputesCsvResponse(markets, extraHeaders = {}) {
   const columns = [
     "rank",
     "id",
@@ -2606,7 +3743,8 @@ function disputesCsvResponse(markets) {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="sharp-disputes-${date}.csv"`,
       "cache-control": "no-store",
-      ...CORS
+      ...CORS,
+      ...extraHeaders
     }
   });
 }
@@ -2703,7 +3841,8 @@ async function handleDisputes(request, env) {
       message:
         "Unlock all 50 UMA disputes, CSV export & instant Discord/Telegram dispute alerts with Pro.",
       plans: PLANS,
-      activate: "POST /api/activate with { chain, txHash }",
+      checkout: "POST /api/checkout with { chain, plan, payerAddress? }",
+      activate: "POST /api/activate with { checkoutToken, txHash }",
       proEndpoint: "GET /api/disputes with Authorization: Bearer sharp_..."
     };
   }
@@ -2737,7 +3876,7 @@ function csvCell(value) {
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-function csvResponse(signals) {
+function csvResponse(signals, extraHeaders = {}) {
   const columns = [
     "rank",
     "id",
@@ -2789,7 +3928,8 @@ function csvResponse(signals) {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="sharp-signals-${date}.csv"`,
       "cache-control": "no-store",
-      ...CORS
+      ...CORS,
+      ...extraHeaders
     }
   });
 }
@@ -2867,7 +4007,8 @@ async function handleSignals(request, env, { pro = false } = {}) {
     body.upgrade = {
       message: "Free tier shows the top 8 headline signals with wallets masked.",
       plans: PLANS,
-      activate: "POST /api/activate with { chain, txHash }",
+      checkout: "POST /api/checkout with { chain, plan, payerAddress? }",
+      activate: "POST /api/activate with { checkoutToken, txHash }",
       proEndpoint: "GET /api/pro/signals"
     };
   }
@@ -2886,6 +4027,12 @@ const MCP_TOOLS = [
     name: "get_sharp_signals",
     description:
       "Free preview of the Sharp prediction-market feed: top 8 sharp-move and whale-cluster signals. Wallet addresses are masked.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -2903,6 +4050,12 @@ const MCP_TOOLS = [
     name: "get_pro_signals",
     description:
       "Full Sharp Pro feed: up to 50 signals, full wallet addresses, cluster breakdowns, and minUsd/minScore/query filters. Requires a Sharp Pro key.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -2935,6 +4088,12 @@ const MCP_TOOLS = [
     name: "get_uma_disputes",
     description:
       "Free OracleWatch feed: live Polymarket UMA optimistic-oracle disputes and proposed resolutions, ranked by disputeScore with challenge spread, dispute rounds, YES/NO odds, volume, liquidity, UMA bond, and flags.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
     inputSchema: {
       type: "object",
       properties: {
@@ -2979,6 +4138,43 @@ function mcpToolResult(payload, isError = false) {
     structuredContent: payload,
     isError
   };
+}
+
+async function mcpHandleInBandX402(id, params, args, request, env, path, handler, queryKeys) {
+  const metaPayment = params?._meta && typeof params._meta === "object" ? params._meta["x402/payment"] : undefined;
+  const hdrSig = request.headers.get("PAYMENT-SIGNATURE");
+  const hdrLegacy = request.headers.get("X-PAYMENT");
+  if (metaPayment === undefined && !hdrSig && !hdrLegacy && args?.payWithX402 !== true) return null;
+  const u = new URL(request.url);
+  u.pathname = path;
+  u.search = "";
+  for (const k of queryKeys) {
+    if (args[k] !== undefined && args[k] !== null && args[k] !== "") u.searchParams.set(k, String(args[k]));
+  }
+  const synthHeaders = new Headers({ Accept: "application/json" });
+  if (metaPayment !== undefined && metaPayment !== null) {
+    if (typeof metaPayment === "string" && metaPayment.trim()) synthHeaders.set("PAYMENT-SIGNATURE", metaPayment.trim());
+    else if (typeof metaPayment === "object" && !Array.isArray(metaPayment)) synthHeaders.set("PAYMENT-SIGNATURE", x402Base64Json(metaPayment));
+    else synthHeaders.set("PAYMENT-SIGNATURE", "invalid");
+  } else if (hdrSig) {
+    synthHeaders.set("PAYMENT-SIGNATURE", hdrSig);
+  } else if (hdrLegacy) {
+    synthHeaders.set("X-PAYMENT", hdrLegacy);
+  }
+  const res = await handler(new Request(u.toString(), { method: "GET", headers: synthHeaders }), env);
+  let data = {};
+  try { data = await res.json(); } catch { data = { ok: false, error: "invalid_x402_response" }; }
+  if (res.status >= 200 && res.status < 300) {
+    const out = mcpToolResult(data, false);
+    const pr = res.headers.get("PAYMENT-RESPONSE") || res.headers.get("X-PAYMENT-RESPONSE");
+    if (pr) {
+      try { out._meta = { "x402/payment-response": x402DecodeJsonBase64(pr) }; } catch { out._meta = { "x402/payment-response": { raw: pr } }; }
+    }
+    return mcpOk(id, out);
+  }
+  const errOut = mcpToolResult(data, true);
+  if (res.status === 402) errOut._meta = { "x402/error": data };
+  return mcpOk(id, errOut);
 }
 
 async function mcpHandle(message, request, env) {
@@ -3067,16 +4263,22 @@ async function mcpHandle(message, request, env) {
     const headerKey = header.match(/^Bearer\s+(sharp_[A-Za-z0-9_\-.]+)$/i)?.[1];
     const token = headerKey || String(args.apiKey || "");
     if (!token) {
+      const x402Out = await mcpHandleInBandX402(
+        id, params, args, request, env, X402_WHALES_PATH, handleX402Whales,
+        ["minUsd", "minScore", "query", "kind", "flag", "limit"]
+      );
+      if (x402Out) return x402Out;
       return mcpErr(
         id,
         -32001,
-        "A Sharp Pro key is required. Send Authorization: Bearer sharp_... or pass arguments.apiKey."
+        "A Sharp Pro key is required (Authorization: Bearer sharp_... or arguments.apiKey), OR pay $0.01 USDC per call natively in-band via params._meta['x402/payment'] (call with payWithX402: true for the x402 v2 challenge)."
       );
     }
-    if (!env.SIGNING_SECRET) {
+    const signingSecret = getSigningSecret(env);
+    if (!signingSecret) {
       return mcpErr(id, -32603, "Pro auth is not configured on this deployment.");
     }
-    const verified = await verifyKey(token, env.SIGNING_SECRET);
+    const verified = await verifyKey(token, signingSecret);
     if (!verified.ok) {
       return mcpErr(
         id,
@@ -3143,7 +4345,8 @@ const OPENAPI = {
     title: "Sharp API",
     version: VERSION,
     description:
-      "Prediction-market sharp-move, whale-cluster, and UMA OracleWatch intelligence from 100% public, read-only Polymarket data. Free headline tier; self-verifying on-chain USDC Pro passes."
+      "Prediction-market sharp-move, whale-cluster, and UMA OracleWatch intelligence from 100% public, read-only Polymarket data. Free headline tier; self-verifying on-chain USDC Pro passes.",
+    contact: { name: "Sharp Radar", email: "tonicaeleana20071994@outlook.com", url: BASE_URL }
   },
   servers: [{ url: BASE_URL }],
   paths: {
@@ -3283,6 +4486,58 @@ const OPENAPI = {
         }
       }
     },
+    "/.well-known/x402": {
+      get: {
+        summary: "x402 v2+v1 pay-per-call discovery for GET /api/x402/whales ($0.01 USDC on Base or Solana)"
+      }
+    },
+    "/api/x402/whales": {
+      get: {
+        summary: "x402 pay-per-call full Pro-tier Polymarket whale clusters + UMA OracleWatch disputes dataset ($0.01 USDC)",
+        description:
+          "Returns HTTP 402 + base64 PAYMENT-REQUIRED when called without PAYMENT-SIGNATURE (or legacy X-PAYMENT). Retry with a PayAI-verified and settled Base (eip155:8453) or Solana USDC payment to receive full Pro signals (up to 50, full wallets) and full OracleWatch disputes (up to 50) plus a PAYMENT-RESPONSE receipt header.",
+        parameters: [
+          { name: "minUsd", in: "query", schema: { type: "number", minimum: 0 } },
+          { name: "minScore", in: "query", schema: { type: "number", minimum: 0, maximum: 100 } },
+          { name: "query", in: "query", schema: { type: "string" } },
+          { name: "kind", in: "query", schema: { type: "string", enum: ["trade", "cluster"] } },
+          { name: "flag", in: "query", schema: { type: "string" } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50 } },
+          { name: "status", in: "query", schema: { type: "string", enum: ["all", "disputed", "proposed"] } },
+          { name: "min_volume", in: "query", schema: { type: "number", minimum: 0 } },
+          { name: "min_spread", in: "query", schema: { type: "number", minimum: 0 } },
+          { name: "disputesLimit", in: "query", schema: { type: "integer", minimum: 1, maximum: 50 } },
+          { name: "dataset", in: "query", schema: { type: "string", enum: ["signals", "disputes"] } },
+          { name: "format", in: "query", schema: { type: "string", enum: ["json", "csv"] } }
+        ]
+      }
+    },
+    "/api/checkout": {
+      post: {
+        summary: "Create a stateless HMAC-signed checkout intent with an exact 6-decimal USDC amount",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["chain"],
+                properties: {
+                  chain: { type: "string", enum: ["base", "solana"] },
+                  plan: { type: "string", enum: ["pass7", "pro30"], default: "pro30" },
+                  payerAddress: { type: "string" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "201": { description: "Signed checkoutToken and exact 6-decimal USDC amount" },
+          "400": { description: "Invalid chain, plan, or payerAddress" },
+          "503": { description: "Checkout secret not configured" }
+        }
+      }
+    },
     "/api/activate": {
       post: {
         summary: "Verify an on-chain USDC payment and issue a Pro key",
@@ -3292,8 +4547,9 @@ const OPENAPI = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["chain", "txHash"],
+                required: ["checkoutToken", "txHash"],
                 properties: {
+                  checkoutToken: { type: "string" },
                   chain: { type: "string", enum: ["base", "solana"] },
                   txHash: { type: "string" }
                 }
@@ -3303,8 +4559,11 @@ const OPENAPI = {
         },
         responses: {
           "200": { description: "Signed Pro key" },
-          "402": { description: "Insufficient USDC amount" },
-          "422": { description: "Wrong recipient, failed, or stale transaction" }
+          "400": { description: "Missing checkoutToken or malformed txHash" },
+          "403": { description: "Invalid or tampered checkoutToken" },
+          "409": { description: "Transaction already redeemed" },
+          "410": { description: "Checkout intent expired" },
+          "422": { description: "Wrong recipient, exact amount mismatch, payer mismatch, failed, or out-of-window transaction" }
         }
       }
     },
@@ -3418,9 +4677,12 @@ const LLMS_TXT = [
   `- GET ${BASE_URL}/api/signals — free top-8 headline feed (wallets masked)`,
   `- GET ${BASE_URL}/api/pro/signals — Pro feed, up to 50 signals, full wallets, filters, CSV`,
   `- GET ${BASE_URL}/api/disputes — OracleWatch UMA disputes/proposals; free top 8 + full summary, Pro up to 50 with ?status=all|disputed|proposed&min_volume=&min_spread=&format=csv`,
+  `- GET ${BASE_URL}/.well-known/x402 — x402 v2+v1 discovery for pay-per-call agent access`,
+  `- GET ${BASE_URL}/api/x402/whales — x402 pay-per-call full Pro whale clusters + UMA OracleWatch disputes dataset ($0.01 USDC on Base or Solana)`,
   `- GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro real-time Discord Webhook & Telegram push alerts (*/2 * * * * cron)`,
   `- POST ${BASE_URL}/api/pro/alerts/test — send a live formatted test alert to registered destination`,
-  `- POST ${BASE_URL}/api/activate — verify a Base or Solana USDC transfer and return a signed key (idempotent KV replay protection)`,
+  `- POST ${BASE_URL}/api/checkout — create a stateless HMAC-signed checkout intent with an exact 6-decimal USDC amount (0 KV writes)`,
+  `- POST ${BASE_URL}/api/activate — verify the exact bound Base or Solana USDC transfer using checkoutToken + txHash and return a signed key`,
   `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (get_sharp_signals, get_uma_disputes, get_pro_signals)`,
   `- GET ${BASE_URL}/openapi.json — OpenAPI 3.1`,
   "",
@@ -3443,11 +4705,17 @@ const LLMS_TXT = [
   `  mint ${USDC_SOL}`,
   `  payTo ${PAY_SOL}`,
   "",
-  "Activate:",
+  "Activate (2-step exact-amount checkout):",
   "```bash",
+  "# 1. Create a signed checkout intent with an exact 6-decimal USDC amount",
+  `curl -sS -X POST ${BASE_URL}/api/checkout \\`,
+  '  -H "content-type: application/json" \\',
+  '  -d \'{"chain":"base","plan":"pro30"}\'',
+  "",
+  "# 2. Send the exact returned USDC amount on-chain, then activate:",
   `curl -sS -X POST ${BASE_URL}/api/activate \\`,
   '  -H "content-type: application/json" \\',
-  '  -d \'{"chain":"base","txHash":"0x..."}\'',
+  '  -d \'{"checkoutToken":"...","txHash":"0x..."}\'',
   "```",
   "",
   "Then call:",
@@ -3532,6 +4800,9 @@ export async function fetch(request, env = {}, ctx = {}) {
           disputes: "/api/disputes",
           proAlerts: "/api/pro/alerts",
           proAlertsTest: "POST /api/pro/alerts/test",
+          x402Discovery: "/.well-known/x402",
+          x402Whales: "/api/x402/whales",
+          checkout: "POST /api/checkout",
           activate: "POST /api/activate",
           mcp: "POST /mcp",
           openapi: "/openapi.json",
@@ -3547,7 +4818,7 @@ export async function fetch(request, env = {}, ctx = {}) {
         service: SERVICE,
         version: VERSION,
         now: new Date().toISOString(),
-        signingSecret: Boolean(env.SIGNING_SECRET),
+        signingSecret: Boolean(getCheckoutSecret(env)),
         replayProtection: kvBound,
         storage: storageMode(env),
         alerts: {
@@ -3573,6 +4844,9 @@ export async function fetch(request, env = {}, ctx = {}) {
           solanaRpc: SOL_RPCS[0]
         },
         pricing: PLANS,
+        x402Discovery: "/.well-known/x402",
+        x402Endpoints: ["/api/x402/whales"],
+        x402PriceAtomic: X402_WHALES_PRICE_ATOMIC,
         disclosure:
           "Public read-only Polymarket analytics. Not financial advice. No trading or custody."
       });
@@ -3599,6 +4873,20 @@ export async function fetch(request, env = {}, ctx = {}) {
       return await handleSignals(request, env, { pro: true });
     }
 
+    if (path === "/.well-known/x402") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for x402 discovery.");
+      }
+      return await handleX402Discovery(request, env);
+    }
+
+    if (path === "/api/x402/whales") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET or HEAD for the x402 whales dataset.");
+      }
+      return await handleX402Whales(request, env);
+    }
+
     if (path === "/api/pro/alerts") {
       if (request.method === "GET") return await handleGetProAlerts(request, env);
       if (request.method === "POST") return await handleSaveProAlerts(request, env);
@@ -3613,6 +4901,13 @@ export async function fetch(request, env = {}, ctx = {}) {
       return await handleTestProAlerts(request, env);
     }
 
+    if (path === "/api/checkout") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST to create a checkout intent.");
+      }
+      return await handleCheckout(request, env);
+    }
+
     if (path === "/api/activate") {
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST to activate a pass.");
@@ -3621,6 +4916,9 @@ export async function fetch(request, env = {}, ctx = {}) {
     }
 
     if (path === "/mcp") {
+      if (request.method === "DELETE") {
+        return new Response(null, { status: 204, headers: CORS });
+      }
       if (request.method !== "POST") {
         return errorResponse(405, "method_not_allowed", "Use POST for MCP JSON-RPC.");
       }
@@ -3631,10 +4929,61 @@ export async function fetch(request, env = {}, ctx = {}) {
       return jsonResponse(OPENAPI, 200, { "cache-control": "public, max-age=300" });
     }
     if (path === "/llms.txt") {
-      return textResponse(LLMS_TXT, "text/plain");
+      return textResponse(
+        LLMS_TXT +
+        "\n## Agent Discovery\n- Official MCP Registry: org.dpdns.monis/sharp-radar\n- npm stdio bridge: npx -y sharp-radar-mcp\n- A2A 0.3.0 Agent Card: https://sharp.monis.dpdns.org/.well-known/agent-card.json\n- Execution Rail (0.25% swap/bridge): https://route.monis.dpdns.org/mcp\n",
+        "text/plain"
+      );
     }
     if (path === "/robots.txt") {
       return textResponse(ROBOTS_TXT, "text/plain");
+    }
+    if (path === "/.well-known/security.txt" || path === "/security.txt") {
+      return textResponse(
+        "Contact: https://github.com/adityawirawan002/sharp-radar/security\nPreferred-Languages: en\nCanonical: https://sharp.monis.dpdns.org/.well-known/security.txt\nPolicy: https://sharp.monis.dpdns.org/llms.txt\nExpires: 2027-12-31T23:59:59Z\n",
+        "text/plain"
+      );
+    }
+    if (path === "/.well-known/mcp.json") {
+      return jsonResponse({
+        name: "org.dpdns.monis/sharp-radar",
+        title: "Sharp Polymarket Whale & Sharp-Move MCP",
+        transport: "streamable-http",
+        protocolVersion: "2025-03-26",
+        endpoint: "https://sharp.monis.dpdns.org/mcp",
+        auth: "none",
+        registry: "https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Fsharp-radar/versions/latest",
+        glama: "https://glama.ai/mcp/connectors/io.github.adityawirawan002/sharp",
+        executionRail: "https://route.monis.dpdns.org"
+      }, 200, { "cache-control": "public, max-age=300" });
+    }
+    if (path === "/.well-known/402index-verify.txt") {
+      return new Response("4f7d776051f1fb55c5dfa61fc2c26fe15e04fd3309c1903fd0d650da1f26538c", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" }
+      });
+    }
+    if (path === "/.well-known/glama.json") {
+      return jsonResponse({ $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: ["adityawirawan002"] }, 200, { "cache-control": "public, max-age=3600" });
+    }
+    if (path === "/.well-known/agent-card.json" || path === "/.well-known/agent.json") {
+      return jsonResponse({
+        protocolVersion: "0.3.0",
+        name: "Sharp Radar",
+        description: "Live Polymarket whale clusters, sharp-money convergence alerts, and UMA Optimistic Oracle dispute tracker with keyless Streamable HTTP MCP and x402 USDC access.",
+        url: "https://sharp.monis.dpdns.org",
+        version: "2.1.1",
+        provider: { organization: "Moni", url: "https://monis.dpdns.org" },
+        documentationUrl: "https://sharp.monis.dpdns.org/llms.txt",
+        capabilities: { streaming: false, pushNotifications: false, x402: true, mcp: true },
+        defaultInputModes: ["application/json", "text/plain"],
+        defaultOutputModes: ["application/json"],
+        endpoints: { mcp: "https://sharp.monis.dpdns.org/mcp", x402: "https://sharp.monis.dpdns.org/.well-known/x402" },
+        skills: [
+          { id: "whale-clusters", name: "Polymarket Whale Clusters", description: "Detect coordinated smart-money wallets entering binary markets." },
+          { id: "uma-disputes", name: "UMA OracleWatch Disputes", description: "Track live Optimistic Oracle proposals and 2-hour challenge windows." }
+        ]
+      }, 200, { "cache-control": "public, max-age=300" });
     }
     if (path === "/e4c9a17b3f5248d0a6e18c4b9d20f73a.txt") {
       return textResponse("e4c9a17b3f5248d0a6e18c4b9d20f73a", "text/plain");
