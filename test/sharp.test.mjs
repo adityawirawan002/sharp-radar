@@ -627,6 +627,145 @@ test("free feed returns 8 masked headline signals", async () => {
   }
 });
 
+test("retries a transient Polymarket trades failure once and returns fresh signals", async () => {
+  const { trades, markets } = twelveTrades();
+  let tradeCalls = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("data-api.polymarket.com/v2/trades")) {
+      tradeCalls += 1;
+      if (tradeCalls === 1) {
+        return new Response("rate limited", { status: 429 });
+      }
+      return responseJson({
+        data: trades,
+        pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+      });
+    }
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      return responseJson(markets);
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  __resetSnapshotCache();
+
+  const response = await worker.fetch(request("/api/signals"), ENV);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.stale, false);
+  assert.equal(tradeCalls, 2);
+  assert.ok(body.count > 0);
+});
+
+test("falls back to KV last-good snapshot with stale metadata when Polymarket is down", async () => {
+  const { kv, map } = makeMockKv();
+  const env = { ...ENV, SHARP_KV: kv };
+  const { trades, markets } = twelveTrades();
+  mockPolymarket(trades, markets);
+  __resetSnapshotCache();
+
+  const fresh = await worker.fetch(request("/api/signals"), env);
+  assert.equal(fresh.status, 200);
+  assert.equal((await fresh.json()).stale, false);
+  assert.equal(map.has("snapshot:signals:v1"), true);
+
+  // Cold isolate + upstream outage: in-memory cache is gone, KV snapshot remains.
+  __resetSnapshotCache();
+  globalThis.fetch = async () => {
+    throw new Error("polymarket network down");
+  };
+
+  const stale = await worker.fetch(request("/api/signals"), env);
+  assert.equal(stale.status, 200);
+  const body = await stale.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.stale, true);
+  assert.equal(body.staleSource, "kv");
+  assert.ok(body.staleAgeSeconds >= 0);
+  assert.equal(body.signals.length, 8);
+});
+
+test("serves stale in-memory snapshot when Polymarket fails after snapshot TTL", async () => {
+  const { trades, markets } = twelveTrades();
+  mockPolymarket(trades, markets);
+  __resetSnapshotCache();
+
+  const realNow = Date.now;
+  let offset = 0;
+  Date.now = () => realNow() + offset;
+  try {
+    const fresh = await worker.fetch(request("/api/signals"), ENV);
+    assert.equal(fresh.status, 200);
+
+    offset = 30_000; // past the 25s snapshot TTL
+    globalThis.fetch = async () => new Response("upstream down", { status: 503 });
+
+    const stale = await worker.fetch(request("/api/signals"), ENV);
+    assert.equal(stale.status, 200);
+    const body = await stale.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.stale, true);
+    assert.equal(body.staleSource, "memory");
+    assert.ok(body.staleAgeSeconds >= 29);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("guards snapshot KV read/write failures on /api/signals", async () => {
+  const { trades, markets } = twelveTrades();
+  mockPolymarket(trades, markets);
+  __resetSnapshotCache();
+  const badKv = {
+    async get() {
+      throw new Error("kv get down");
+    },
+    async put() {
+      throw new Error("kv put down");
+    }
+  };
+  const env = { ...ENV, SHARP_KV: badKv };
+
+  const fresh = await worker.fetch(request("/api/signals"), env);
+  assert.equal(fresh.status, 200);
+  assert.equal((await fresh.json()).ok, true);
+
+  __resetSnapshotCache();
+  globalThis.fetch = async () => new Response("upstream down", { status: 503 });
+  const failed = await worker.fetch(request("/api/signals"), env);
+  assert.equal(failed.status, 502);
+  assert.equal((await failed.json()).error.code, "upstream_unavailable");
+});
+
+test("tolerates Gamma markets outage and still serves trade signals", async () => {
+  const { trades } = twelveTrades();
+  let gammaCalls = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("data-api.polymarket.com/v2/trades")) {
+      return responseJson({
+        data: trades,
+        pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+      });
+    }
+    if (url.includes("gamma-api.polymarket.com/markets")) {
+      gammaCalls += 1;
+      return new Response("gamma down", { status: 503 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  __resetSnapshotCache();
+
+  const response = await worker.fetch(request("/api/signals"), ENV);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.sources.markets.ok, false);
+  assert.ok(body.count > 0);
+  assert.ok(gammaCalls >= 2, "markets fetch should retry transient failures once");
+});
+
 test("pro endpoint rejects missing, expired, and tampered keys", async () => {
   const { trades, markets } = twelveTrades();
   mockPolymarket(trades, markets);

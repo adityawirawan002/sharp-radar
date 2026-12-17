@@ -22,6 +22,12 @@ const UMA_DISPUTED_URL =
 const UMA_PROPOSED_URL =
   "https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=proposed&order=volume24hr&ascending=false";
 const UMA_CACHE_SECONDS = 30;
+const SNAPSHOT_CACHE_KEY = "snapshot:signals:v1";
+const SNAPSHOT_STALE_MAX_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_KV_TTL_SECONDS = 6 * 60 * 60;
+const SNAPSHOT_KV_WRITE_MIN_MS = 60_000;
+const SNAPSHOT_BUDGET_MS = 22_000;
+const SNAPSHOT_RETRY_DELAY_MS = 250;
 
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const PAY_BASE = "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C";
@@ -415,33 +421,66 @@ async function fetchJson(url, options = {}) {
     method = "GET",
     body,
     headers = {},
-    timeout = 9000
+    timeout = 9000,
+    retries = 0,
+    retryDelayMs = SNAPSHOT_RETRY_DELAY_MS,
+    deadline = null
   } = options;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
-  try {
-    const response = await fetchImpl(url, {
-      method,
-      body,
-      headers: {
-        accept: "application/json",
-        "user-agent": USER_AGENT,
-        ...headers
-      },
-      signal: controller.signal
-    });
-    if (!response.ok) {
-      let detail = "";
-      try {
-        detail = (await response.text()).slice(0, 180);
-      } catch {
-        /* ignore */
+  for (let attempt = 0; ; attempt += 1) {
+    let attemptTimeout = timeout;
+    if (deadline !== null) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 250) {
+        const error = new Error("upstream deadline exceeded");
+        error.status = 504;
+        error.transient = true;
+        throw error;
       }
-      throw new Error(`upstream ${response.status}${detail ? `: ${detail}` : ""}`);
+      attemptTimeout = Math.min(timeout, remaining);
     }
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), attemptTimeout);
+    try {
+      const response = await fetchImpl(url, {
+        method,
+        body,
+        headers: {
+          accept: "application/json",
+          "user-agent": USER_AGENT,
+          ...headers
+        },
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        let detail = "";
+        try {
+          detail = (await response.text()).slice(0, 180);
+        } catch {
+          /* ignore */
+        }
+        const error = new Error(
+          `upstream ${response.status}${detail ? `: ${detail}` : ""}`
+        );
+        error.status = response.status;
+        error.transient = response.status === 429 || response.status >= 500;
+        throw error;
+      }
+      return await response.json();
+    } catch (error) {
+      const retryable =
+        error?.transient === true ||
+        error?.name === "AbortError" ||
+        error?.name === "TypeError" ||
+        (error?.status === undefined && !(error instanceof SyntaxError));
+      const budgetLeft = deadline === null ? Infinity : deadline - Date.now();
+      if (attempt >= retries || !retryable || budgetLeft <= 500) throw error;
+      const jitter = Math.floor(Math.random() * Math.max(1, retryDelayMs));
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(retryDelayMs, 100) + jitter)
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -701,7 +740,7 @@ function tradeKey(trade) {
   ].join("|");
 }
 
-async function fetchTrades({ pages = 3 } = {}) {
+async function fetchTrades({ pages = 3, deadline = null } = {}) {
   const out = [];
   const seen = new Set();
   let cursor = null;
@@ -709,12 +748,21 @@ async function fetchTrades({ pages = 3 } = {}) {
   let partial = false;
 
   for (let i = 0; i < pages; i += 1) {
+    if (deadline !== null && deadline - Date.now() <= 250) {
+      if (i === 0) throw new Error("Polymarket trades deadline exceeded");
+      partial = true;
+      break;
+    }
     const url = new URL(TRADES_URL);
     url.searchParams.set("limit", "1000");
     if (cursor) url.searchParams.set("cursor", cursor);
     let body;
     try {
-      body = await fetchJson(url.toString());
+      body = await fetchJson(url.toString(), {
+        retries: 1,
+        retryDelayMs: SNAPSHOT_RETRY_DELAY_MS,
+        deadline
+      });
     } catch (error) {
       if (i === 0) throw error;
       partial = true;
@@ -753,9 +801,13 @@ function addMarket(map, market) {
   });
 }
 
-async function fetchMarkets({ pages = 1 } = {}) {
+async function fetchMarkets({ pages = 1, deadline = null } = {}) {
   const map = new Map();
   for (let i = 0; i < pages; i += 1) {
+    if (deadline !== null && deadline - Date.now() <= 250) {
+      if (i === 0) throw new Error("Polymarket markets deadline exceeded");
+      break;
+    }
     const url = new URL(GAMMA_URL);
     url.searchParams.set("active", "true");
     url.searchParams.set("closed", "false");
@@ -765,7 +817,11 @@ async function fetchMarkets({ pages = 1 } = {}) {
     url.searchParams.set("ascending", "false");
     let body;
     try {
-      body = await fetchJson(url.toString());
+      body = await fetchJson(url.toString(), {
+        retries: 1,
+        retryDelayMs: SNAPSHOT_RETRY_DELAY_MS,
+        deadline
+      });
     } catch (error) {
       if (i === 0) throw error;
       break;
@@ -777,7 +833,7 @@ async function fetchMarkets({ pages = 1 } = {}) {
   return map;
 }
 
-async function fetchMarketsByCondition(conditionIds) {
+async function fetchMarketsByCondition(conditionIds, { deadline = null } = {}) {
   const map = new Map();
   // Gamma only honors a single `condition_ids` value; comma-separated batches
   // and repeated params are silently ignored. Fetch one id per request with
@@ -786,11 +842,16 @@ async function fetchMarketsByCondition(conditionIds) {
   const concurrency = 4;
   const worker = async () => {
     while (queue.length) {
+      if (deadline !== null && deadline - Date.now() <= 500) break;
       const conditionId = queue.shift();
       const url = new URL(GAMMA_URL);
       url.searchParams.set("condition_ids", conditionId);
       try {
-        const body = await fetchJson(url.toString());
+        const body = await fetchJson(url.toString(), {
+          timeout: 4000,
+          retries: 0,
+          deadline
+        });
         if (Array.isArray(body)) {
           for (const market of body) addMarket(map, market);
         }
@@ -1222,12 +1283,13 @@ export function buildSignals({
 
 export async function loadSnapshot(env = {}) {
   const started = Date.now();
+  const deadline = started + SNAPSHOT_BUDGET_MS;
   const tradePages = clamp(Number(env.TRADE_PAGES || 3), 1, 6);
   const marketPages = clamp(Number(env.MARKET_PAGES || 1), 1, 3);
 
   const [tradesResult, marketsResult] = await Promise.allSettled([
-    fetchTrades({ pages: tradePages }),
-    fetchMarkets({ pages: marketPages })
+    fetchTrades({ pages: tradePages, deadline }),
+    fetchMarkets({ pages: marketPages, deadline })
   ]);
 
   if (tradesResult.status !== "fulfilled") {
@@ -1262,7 +1324,7 @@ export async function loadSnapshot(env = {}) {
     if (missingConditions.length >= 24) break;
   }
   if (missingConditions.length) {
-    const extra = await fetchMarketsByCondition(missingConditions);
+    const extra = await fetchMarketsByCondition(missingConditions, { deadline });
     let added = 0;
     for (const [conditionId, market] of extra) {
       if (!markets.has(conditionId)) {
@@ -1299,34 +1361,107 @@ export async function loadSnapshot(env = {}) {
   };
 }
 
-let snapshotCache = { at: 0, data: null, promise: null };
+let snapshotCache = { at: 0, data: null, promise: null, lastKvWriteAt: 0 };
 
 export function __resetSnapshotCache() {
-  snapshotCache = { at: 0, data: null, promise: null };
+  snapshotCache = { at: 0, data: null, promise: null, lastKvWriteAt: 0 };
 }
 
-async function getSnapshot(env) {
+function staleSnapshot(data, ageMs, source) {
+  const ageSeconds = Math.max(0, Math.round((Number.isFinite(ageMs) ? ageMs : 0) / 1000));
+  return {
+    ...data,
+    stale: true,
+    staleAgeSeconds: ageSeconds,
+    staleSource: source
+  };
+}
+
+async function readKvSnapshot(env) {
+  if (!isKvBound(env)) return null;
+  try {
+    const raw = await kvGet(env, SNAPSHOT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !Array.isArray(parsed.signals) ||
+      !parsed.stats ||
+      typeof parsed.stats !== "object"
+    ) {
+      return null;
+    }
+    const fetchedAtMs = Date.parse(String(parsed.fetchedAt || ""));
+    if (!Number.isFinite(fetchedAtMs)) return null;
+    const ageMs = Date.now() - fetchedAtMs;
+    if (ageMs < 0 || ageMs > SNAPSHOT_STALE_MAX_MS) return null;
+    return { data: parsed, ageMs };
+  } catch {
+    return null;
+  }
+}
+
+async function writeKvSnapshot(env, data) {
+  if (!isKvBound(env)) return;
+  try {
+    await kvPut(env, SNAPSHOT_CACHE_KEY, data, {
+      expirationTtl: SNAPSHOT_KV_TTL_SECONDS
+    });
+  } catch {
+    /* last-good snapshot persistence is best-effort */
+  }
+}
+
+async function getSnapshot(env, { allowStale = true, persist = true } = {}) {
   const ttl = Math.max(5, Number(env.SNAPSHOT_TTL_SECONDS || 25));
   const nowMs = Date.now();
   if (snapshotCache.data && nowMs - snapshotCache.at < ttl * 1000) {
     return snapshotCache.data;
   }
-  if (snapshotCache.promise) return snapshotCache.promise;
 
-  snapshotCache.promise = (async () => {
-    try {
-      const data = await loadSnapshot(env);
-      snapshotCache = { at: Date.now(), data, promise: null };
-      return data;
-    } catch (error) {
-      snapshotCache.promise = null;
-      if (snapshotCache.data && Date.now() - snapshotCache.at < 600_000) {
-        return snapshotCache.data;
+  if (!snapshotCache.promise) {
+    snapshotCache.promise = loadSnapshot(env).then(
+      (data) => {
+        snapshotCache = {
+          at: Date.now(),
+          data,
+          promise: null,
+          lastKvWriteAt: snapshotCache.lastKvWriteAt
+        };
+        return data;
+      },
+      (error) => {
+        snapshotCache.promise = null;
+        throw error;
       }
-      throw error;
+    );
+  }
+
+  try {
+    const data = await snapshotCache.promise;
+    if (persist && isKvBound(env)) {
+      const now = Date.now();
+      if (now - snapshotCache.lastKvWriteAt >= SNAPSHOT_KV_WRITE_MIN_MS) {
+        snapshotCache.lastKvWriteAt = now;
+        await writeKvSnapshot(env, data);
+      }
     }
-  })();
-  return snapshotCache.promise;
+    return data;
+  } catch (error) {
+    if (!allowStale) throw error;
+    if (snapshotCache.data) {
+      const ageMs = Date.now() - snapshotCache.at;
+      if (ageMs <= SNAPSHOT_STALE_MAX_MS) {
+        return staleSnapshot(snapshotCache.data, ageMs, "memory");
+      }
+    }
+    const kvSnapshot = await readKvSnapshot(env);
+    if (kvSnapshot) {
+      return staleSnapshot(kvSnapshot.data, kvSnapshot.ageMs, "kv");
+    }
+    throw error;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2624,7 +2759,7 @@ async function handleX402Whales(request, env) {
 
   // Load both live datasets before settlement so upstream outages never charge the caller.
   const [snapshotResult, watchResult] = await Promise.allSettled([
-    getSnapshot(env),
+    getSnapshot(env, { allowStale: false, persist: false }),
     loadOracleWatch(env)
   ]);
   if (snapshotResult.status !== "fulfilled" || watchResult.status !== "fulfilled") {
@@ -3971,6 +4106,13 @@ async function handleSignals(request, env, { pro = false } = {}) {
     ok: true,
     service: SERVICE,
     tier: pro ? auth.payload.t : "free",
+    stale: snapshot.stale === true,
+    ...(snapshot.stale
+      ? {
+          staleAgeSeconds: snapshot.staleAgeSeconds,
+          staleSource: snapshot.staleSource
+        }
+      : {}),
     generatedAt: snapshot.stats.generatedAt,
     fetchedAt: snapshot.fetchedAt,
     windowSeconds: snapshot.stats.windowSeconds,
