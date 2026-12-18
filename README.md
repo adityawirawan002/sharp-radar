@@ -9,6 +9,8 @@
 [![sharp-radar MCP server](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar)
 [![M8ven Trust](https://m8ven.ai/badge/mcp/adityawirawan002/sharp-radar)](https://m8ven.ai/mcp/adityawirawan002/sharp-radar?s=readme)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-adityawirawan002-sharp-radar-75fd5583/badge.svg)](https://www.tensorblock.co/mcp/servers/github-adityawirawan002-sharp-radar-75fd5583)
+
 **Prediction-market sharp-move, whale-cluster, UMA OracleWatch, and real-time Discord/Telegram push alerts SaaS (v2.1.0).**
 
 Live production instance: **https://sharp.monis.dpdns.org** (MCP: `https://sharp.monis.dpdns.org/mcp`)
