@@ -8,6 +8,7 @@
 
 [![sharp-radar MCP server](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar/badges/score.svg)](https://glama.ai/mcp/servers/adityawirawan002/sharp-radar)
 [![M8ven Trust](https://m8ven.ai/badge/mcp/adityawirawan002/sharp-radar)](https://m8ven.ai/mcp/adityawirawan002/sharp-radar?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/adityawirawan002-sharp-radar-eujjme?v=47cadf0de0528a3b5cbf8add5f68b14f)](https://m8ven.ai/mcp/adityawirawan002-sharp-radar-eujjme?s=readme)
 
 **Prediction-market sharp-move, whale-cluster, UMA OracleWatch, and real-time Discord/Telegram push alerts SaaS (v2.1.0).**
 
