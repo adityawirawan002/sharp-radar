@@ -4321,6 +4321,171 @@ const MCP_TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "sharp_scan_whales",
+    description:
+      "Free live Polymarket whale print scanner. Returns recent large single-wallet trades ranked by Sharp conviction score, filterable by min_usd, limit, and keyword query.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        min_usd: {
+          type: "number",
+          minimum: 0,
+          default: 0,
+          description: "Minimum whale trade notional in USD."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 25,
+          default: 10,
+          description: "Maximum number of whale prints to return (1-25)."
+        },
+        query: {
+          type: "string",
+          description: "Optional market question or slug keyword filter."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "sharp_scan_clusters",
+    description:
+      "Free Polymarket multi-wallet smart-money convergence detector. Returns coordinated wallet clusters entering the same market/side within a tight window.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        min_wallets: {
+          type: "integer",
+          minimum: 2,
+          maximum: 50,
+          default: 2,
+          description: "Minimum distinct wallets in the cluster."
+        },
+        min_usd: {
+          type: "number",
+          minimum: 0,
+          default: 0,
+          description: "Minimum combined cluster notional in USD."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          default: 10,
+          description: "Maximum number of clusters to return (1-20)."
+        },
+        query: {
+          type: "string",
+          description: "Optional market question or slug keyword filter."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "sharp_scan_uma_disputes",
+    description:
+      "Free Polymarket UMA Optimistic Oracle dispute & challenge-window radar. Ranked by disputeScore with YES/NO odds, challenge spread, rounds, volume, and UMA bond.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["all", "disputed", "proposed"],
+          default: "all",
+          description: "Filter by UMA resolution status."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          default: 10,
+          description: "Maximum number of UMA disputes to return (1-20)."
+        },
+        min_volume: {
+          type: "number",
+          minimum: 0,
+          default: 0,
+          description: "Minimum market volume in USD."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "sharp_orderbook_sizing",
+    description:
+      "Live Polymarket CLOB V2 orderbook depth, VWAP fill simulation, slippage (bps), and optional EV / Quarter-Kelly position sizing for a market tokenId, conditionId, or slug.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        tokenId: { type: "string", description: "Numeric Polymarket outcome tokenId / positionId." },
+        slug: { type: "string", description: "Polymarket market slug (alternative to tokenId)." },
+        conditionId: { type: "string", description: "Polymarket conditionId (alternative to tokenId)." },
+        outcome: { type: "string", default: "Yes", description: "Outcome label when resolving by slug/conditionId." },
+        side: { type: "string", enum: ["BUY", "SELL"], default: "BUY", description: "Order side to simulate." },
+        usd: { type: "number", minimum: 1, default: 100, description: "Notional order size in USD to simulate." },
+        true_prob: { type: "number", minimum: 0.001, maximum: 0.999, description: "Optional estimated true probability (0-1) to compute EV and Quarter-Kelly sizing." }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "sharp_build_clob_v2_order",
+    description:
+      "Builds an unsigned non-custodial Polymarket CLOB V2 EIP-712 Order payload with Sharp's live builderCode (15 bps taker / 5 bps maker transparent disclosure) for local wallet signing.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        tokenId: { type: "string", description: "Numeric Polymarket outcome tokenId / positionId." },
+        slug: { type: "string", description: "Polymarket market slug (alternative to tokenId)." },
+        conditionId: { type: "string", description: "Polymarket conditionId (alternative to tokenId)." },
+        outcome: { type: "string", default: "Yes", description: "Outcome label when resolving by slug/conditionId." },
+        side: { type: "string", enum: ["BUY", "SELL"], default: "BUY", description: "Order side." },
+        price: { type: "number", minimum: 0.001, maximum: 0.999, description: "Limit price between 0 and 1." },
+        usd: { type: "number", minimum: 0.01, description: "Order notional in USD (provide usd or shares)." },
+        shares: { type: "number", minimum: 0.01, description: "Order share quantity (provide usd or shares)." },
+        orderType: { type: "string", enum: ["GTC", "FAK"], default: "GTC", description: "Order time-in-force (GTC maker or FAK taker)." },
+        signatureType: { type: "integer", enum: [0, 1, 2], default: 0, description: "Polymarket signatureType (0=EOA, 1=PolyProxy, 2=Safe)." },
+        maker: { type: "string", description: "Optional Polygon maker address (0x...)." },
+        signer: { type: "string", description: "Optional Polygon signer address (0x...)." }
+      },
+      required: ["price"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -4392,7 +4557,7 @@ async function mcpHandle(message, request, env) {
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: SERVICE, version: VERSION },
       instructions:
-        "Sharp exposes prediction-market sharp-move, whale-cluster, and UMA OracleWatch intelligence. Use get_sharp_signals or get_uma_disputes for free previews, or get_pro_signals with a Sharp Pro key for full wallets and filters."
+        "Sharp exposes Polymarket whale prints (sharp_scan_whales), multi-wallet clusters (sharp_scan_clusters), UMA OracleWatch disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 order payloads with Sharp builderCode (sharp_build_clob_v2_order). Legacy get_sharp_signals, get_uma_disputes, and get_pro_signals remain supported."
     });
   }
   if (method === "ping") return mcpOk(id, {});
@@ -4401,16 +4566,27 @@ async function mcpHandle(message, request, env) {
   if (method === "tools/call") {
     const name = params?.name;
     const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-    if (!["get_sharp_signals", "get_pro_signals", "get_uma_disputes"].includes(name)) {
+    const allowedTools = [
+      "get_sharp_signals",
+      "get_pro_signals",
+      "get_uma_disputes",
+      "sharp_scan_whales",
+      "sharp_scan_clusters",
+      "sharp_scan_uma_disputes",
+      "sharp_orderbook_sizing",
+      "sharp_build_clob_v2_order"
+    ];
+    if (!allowedTools.includes(name)) {
       return mcpErr(id, -32602, `Unknown tool: ${String(name)}`);
     }
 
-    if (name === "get_uma_disputes") {
+    if (name === "get_uma_disputes" || name === "sharp_scan_uma_disputes") {
+      const defaultLimit = name === "sharp_scan_uma_disputes" ? 10 : 8;
       const status = String(args.status || "all").toLowerCase();
       if (!["all", "disputed", "proposed"].includes(status)) {
         return mcpErr(id, -32602, "status must be one of: all, disputed, proposed.");
       }
-      const limit = intParam(args.limit, 8, 1, 20);
+      const limit = intParam(args.limit, defaultLimit, 1, 20);
       const minVolume = Math.max(0, toNum(args.min_volume));
       let watch;
       try {
@@ -4433,9 +4609,110 @@ async function mcpHandle(message, request, env) {
             available: watch.opportunities.length
           },
           filters: { status, limit, min_volume: minVolume },
-          opportunities
+          opportunities,
+          ...(name === "sharp_scan_uma_disputes" ? { builder: getBuilderConfig(env) } : {})
         })
       );
+    }
+
+    if (name === "sharp_orderbook_sizing") {
+      const side = String(args.side || "BUY").toUpperCase();
+      if (!["BUY", "SELL"].includes(side)) {
+        return mcpErr(id, -32602, "side must be BUY or SELL.");
+      }
+      const usd = Math.max(1, toNum(args.usd || 100));
+      const trueProb =
+        args.true_prob !== undefined && args.true_prob !== null && args.true_prob !== ""
+          ? toNum(args.true_prob)
+          : null;
+      if (trueProb !== null && !(trueProb > 0 && trueProb < 1)) {
+        return mcpErr(id, -32602, "true_prob must be strictly between 0 and 1.");
+      }
+      try {
+        const resolved = await resolveTokenForTrade({
+          tokenId: args.tokenId,
+          slug: args.slug,
+          conditionId: args.conditionId,
+          outcome: args.outcome || "Yes"
+        });
+        const bookRes = await globalThis.fetch(
+          `${POLY_CLOB_URL}/book?token_id=${encodeURIComponent(resolved.tokenId)}`,
+          { headers: { "user-agent": USER_AGENT, accept: "application/json" } }
+        );
+        if (!bookRes.ok) {
+          return mcpErr(id, -32603, `Polymarket CLOB orderbook returned HTTP ${bookRes.status}.`);
+        }
+        const book = await bookRes.json();
+        const builder = getBuilderConfig(env);
+        const analysis = analyzeClobOrderbook(book, {
+          side,
+          usd,
+          trueProb,
+          builderFeeBps: builder.takerFeeBps
+        });
+        return mcpOk(
+          id,
+          mcpToolResult({
+            tier: "free",
+            market: resolved.market,
+            ...analysis,
+            builder
+          })
+        );
+      } catch (error) {
+        const msg = String(error?.message || error);
+        return mcpErr(id, error?.status === 400 ? -32602 : -32603, msg);
+      }
+    }
+
+    if (name === "sharp_build_clob_v2_order") {
+      const side = String(args.side || "BUY").toUpperCase();
+      if (!["BUY", "SELL"].includes(side)) {
+        return mcpErr(id, -32602, "side must be BUY or SELL.");
+      }
+      const price = toNum(args.price);
+      if (!(price > 0 && price < 1)) {
+        return mcpErr(id, -32602, "price must be strictly between 0 and 1.");
+      }
+      const orderType = String(args.orderType || "GTC").toUpperCase();
+      if (!["GTC", "FAK"].includes(orderType)) {
+        return mcpErr(id, -32602, "orderType must be GTC or FAK.");
+      }
+      const signatureType = Number(args.signatureType ?? 0);
+      if (![0, 1, 2].includes(signatureType)) {
+        return mcpErr(id, -32602, "signatureType must be 0, 1, or 2.");
+      }
+      const maker = String(args.maker || "").trim();
+      const signer = String(args.signer || "").trim();
+      if (maker && !BASE_ADDRESS_RE.test(maker)) {
+        return mcpErr(id, -32602, "maker must be a valid 0x Polygon address.");
+      }
+      if (signer && !BASE_ADDRESS_RE.test(signer)) {
+        return mcpErr(id, -32602, "signer must be a valid 0x Polygon address.");
+      }
+      try {
+        const payload = await buildUnsignedClobV2Order(
+          {
+            tokenId: args.tokenId,
+            slug: args.slug,
+            conditionId: args.conditionId,
+            outcome: args.outcome || "Yes",
+            side,
+            price,
+            usd: args.usd !== undefined ? toNum(args.usd) : null,
+            shares: args.shares !== undefined ? toNum(args.shares) : null,
+            orderType,
+            signatureType,
+            maker,
+            signer
+          },
+          env
+        );
+        return mcpOk(id, mcpToolResult(payload));
+      } catch (error) {
+        const msg = String(error?.message || error);
+        return mcpErr(id, error?.status === 400 ? -32602 : -32603, msg);
+      }
     }
 
     let snapshot;
@@ -4457,6 +4734,64 @@ async function mcpHandle(message, request, env) {
           count: signals.length,
           stats: snapshot.stats,
           signals
+        })
+      );
+    }
+
+    if (name === "sharp_scan_whales") {
+      const minUsd = Math.max(0, toNum(args.min_usd));
+      const limit = intParam(args.limit, 10, 1, 25);
+      const query = String(args.query || "").trim().toLowerCase();
+      const whales = snapshot.signals
+        .filter((s) => s.kind === "trade")
+        .filter((s) => Number(s.notionalUsd || 0) >= minUsd)
+        .filter(
+          (s) =>
+            !query ||
+            String(s.question || "").toLowerCase().includes(query) ||
+            String(s.slug || "").toLowerCase().includes(query)
+        )
+        .slice(0, limit)
+        .map((s) => publicSignal(s, { pro: false }));
+      return mcpOk(
+        id,
+        mcpToolResult({
+          tier: "free",
+          count: whales.length,
+          filters: { min_usd: minUsd, limit, query: query || null },
+          stats: snapshot.stats,
+          whales,
+          builder: getBuilderConfig(env)
+        })
+      );
+    }
+
+    if (name === "sharp_scan_clusters") {
+      const minWallets = intParam(args.min_wallets, 2, 2, 50);
+      const minUsd = Math.max(0, toNum(args.min_usd));
+      const limit = intParam(args.limit, 10, 1, 20);
+      const query = String(args.query || "").trim().toLowerCase();
+      const clusters = snapshot.signals
+        .filter((s) => s.kind === "cluster")
+        .filter((s) => Number(s.walletCount || 0) >= minWallets)
+        .filter((s) => Number(s.notionalUsd || 0) >= minUsd)
+        .filter(
+          (s) =>
+            !query ||
+            String(s.question || "").toLowerCase().includes(query) ||
+            String(s.slug || "").toLowerCase().includes(query)
+        )
+        .slice(0, limit)
+        .map((s) => publicSignal(s, { pro: false }));
+      return mcpOk(
+        id,
+        mcpToolResult({
+          tier: "free",
+          count: clusters.length,
+          filters: { min_wallets: minWallets, min_usd: minUsd, limit, query: query || null },
+          stats: snapshot.stats,
+          clusters,
+          builder: getBuilderConfig(env)
         })
       );
     }
@@ -5328,6 +5663,647 @@ async function handleTradeSubmit(request, env, { fetchImpl = globalThis.fetch } 
   return jsonResponse({ ok: true, result: parsed }, 200, { "cache-control": "no-store" });
 }
 
+/* ------------------------------------------------------------------ */
+/* CLOB V2 Orderbook Sizing & Unsigned EIP-712 Order Helpers (MCP)    */
+/* ------------------------------------------------------------------ */
+
+const CLOB_V2_EIP712_TYPES = Object.freeze({
+  Order: [
+    { name: "salt", type: "uint256" },
+    { name: "maker", type: "address" },
+    { name: "signer", type: "address" },
+    { name: "tokenId", type: "uint256" },
+    { name: "makerAmount", type: "uint256" },
+    { name: "takerAmount", type: "uint256" },
+    { name: "side", type: "uint8" },
+    { name: "signatureType", type: "uint8" },
+    { name: "timestamp", type: "uint256" },
+    { name: "metadata", type: "bytes32" },
+    { name: "builder", type: "bytes32" }
+  ]
+});
+
+async function resolveTokenForTrade(
+  { tokenId = "", slug = "", conditionId = "", outcome = "Yes" } = {},
+  { fetchImpl = globalThis.fetch } = {}
+) {
+  let resolvedId = String(tokenId || "").trim();
+  let market = null;
+  const cleanSlug = String(slug || "").trim();
+  const cleanCond = String(conditionId || "").trim();
+  const outcomeHint = String(outcome || "Yes").trim();
+
+  if (!resolvedId && (cleanCond || cleanSlug)) {
+    const gUrl = new URL(GAMMA_URL);
+    if (cleanCond) gUrl.searchParams.set("condition_ids", cleanCond);
+    else gUrl.searchParams.set("slug", cleanSlug);
+    gUrl.searchParams.set("limit", "1");
+    const res = await fetchImpl(gUrl.toString(), {
+      headers: { "user-agent": USER_AGENT, accept: "application/json" }
+    });
+    if (res.ok) {
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length) {
+        const m = rows[0];
+        const outcomes = parseList(m.outcomes).map((v) => String(v || ""));
+        const posIds = parseList(m.positionIds).map((v) => String(v || "").trim()).filter(Boolean);
+        const clobIds = parseList(m.clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean);
+        const ids = posIds.length ? posIds : clobIds;
+        let idx = outcomes.findIndex((o) => o.toLowerCase() === outcomeHint.toLowerCase());
+        if (idx < 0) idx = 0;
+        resolvedId = ids[idx] || ids[0] || "";
+        market = {
+          question: String(m.question || ""),
+          slug: String(m.slug || cleanSlug),
+          outcomes,
+          clobTokenIds: clobIds,
+          positionIds: posIds
+        };
+      }
+    }
+  }
+  if (!resolvedId || !/^\d{1,90}$/.test(resolvedId)) {
+    const err = new Error(
+      "Could not resolve a numeric Polymarket outcome tokenId/positionId. Pass tokenId, conditionId, or slug."
+    );
+    err.status = 400;
+    throw err;
+  }
+  return { tokenId: resolvedId, market };
+}
+
+function tickPrecision(tickSize) {
+  const table = {
+    "0.1": { price: 1, size: 2, amount: 3 },
+    "0.01": { price: 2, size: 2, amount: 4 },
+    "0.005": { price: 3, size: 2, amount: 5 },
+    "0.0025": { price: 4, size: 2, amount: 6 },
+    "0.001": { price: 3, size: 2, amount: 5 },
+    "0.0001": { price: 4, size: 2, amount: 6 }
+  };
+  return table[String(tickSize || "0.01")] || { price: 2, size: 2, amount: 4 };
+}
+
+function floorDecimals(val, decimals) {
+  const f = 10 ** decimals;
+  return Math.floor((Number(val) + 1e-12) * f) / f;
+}
+
+function randomSalt48() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let n = 0;
+  for (const b of bytes) n = n * 256 + b;
+  return Math.max(1, n);
+}
+
+export function analyzeClobOrderbook(
+  book,
+  { side = "BUY", usd = 100, trueProb = null, builderFeeBps = 15 } = {}
+) {
+  const bids = (Array.isArray(book?.bids) ? book.bids : [])
+    .map((b) => ({ price: toNum(b.price), size: toNum(b.size) }))
+    .filter((b) => b.price > 0 && b.size > 0)
+    .sort((a, b) => b.price - a.price);
+  const asks = (Array.isArray(book?.asks) ? book.asks : [])
+    .map((a) => ({ price: toNum(a.price), size: toNum(a.size) }))
+    .filter((a) => a.price > 0 && a.size > 0)
+    .sort((a, b) => a.price - b.price);
+
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
+  const midpoint =
+    bestBid !== null && bestAsk !== null ? round4((bestBid + bestAsk) / 2) : bestAsk ?? bestBid;
+  const spread = bestBid !== null && bestAsk !== null ? round4(Math.max(0, bestAsk - bestBid)) : null;
+  const bidDepthUsd = round2(bids.slice(0, 15).reduce((acc, b) => acc + b.price * b.size, 0));
+  const askDepthUsd = round2(asks.slice(0, 15).reduce((acc, a) => acc + a.price * a.size, 0));
+
+  const upperSide = String(side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+  const levels = upperSide === "SELL" ? bids : asks;
+  let remUsd = Math.max(0, toNum(usd));
+  let totalShares = 0;
+  let totalUsd = 0;
+  let worstPrice = null;
+  for (const lvl of levels) {
+    if (remUsd <= 0) break;
+    const lvlUsd = lvl.price * lvl.size;
+    const takeUsd = Math.min(remUsd, lvlUsd);
+    const takeShares = takeUsd / lvl.price;
+    totalUsd += takeUsd;
+    totalShares += takeShares;
+    remUsd -= takeUsd;
+    worstPrice = lvl.price;
+  }
+  const vwap = totalShares > 0 ? round4(totalUsd / totalShares) : null;
+  const refPrice = upperSide === "SELL" ? bestBid : bestAsk;
+  const slippageBps =
+    vwap !== null && refPrice ? round2((Math.abs(vwap - refPrice) / refPrice) * 10000) : null;
+  const estBuilderFeeUsd = round4(totalUsd * (builderFeeBps / 10000));
+
+  let ev = null;
+  if (trueProb !== null && trueProb > 0 && trueProb < 1 && vwap && vwap > 0 && vwap < 1) {
+    const effectivePrice = Math.min(0.9999, vwap * (1 + builderFeeBps / 10000));
+    const edge = upperSide === "BUY" ? trueProb - effectivePrice : effectivePrice - trueProb;
+    const evPerDollar =
+      upperSide === "BUY"
+        ? trueProb / effectivePrice - 1
+        : (1 - trueProb) / (1 - effectivePrice) - 1;
+    const fullKelly =
+      upperSide === "BUY"
+        ? Math.max(0, (trueProb - effectivePrice) / (1 - effectivePrice))
+        : Math.max(0, (effectivePrice - trueProb) / effectivePrice);
+    ev = {
+      trueProb: round4(trueProb),
+      effectivePrice: round4(effectivePrice),
+      edgePct: round2(edge * 100),
+      expectedRoiPct: round2(evPerDollar * 100),
+      fullKellyPct: round2(fullKelly * 100),
+      quarterKellyPct: round2(fullKelly * 25)
+    };
+  }
+
+  const { marketVersion, domain } = resolveExchangeDomain(book);
+  return {
+    assetId: String(book?.asset_id || ""),
+    marketVersion,
+    negRisk: Boolean(book?.neg_risk),
+    tickSize: String(book?.tick_size || "0.01"),
+    minOrderSize: String(book?.min_order_size || "5"),
+    domain,
+    bestBid,
+    bestAsk,
+    midpoint,
+    spread,
+    bidDepthUsd,
+    askDepthUsd,
+    simulation: {
+      side: upperSide,
+      requestedUsd: round2(usd),
+      filledUsd: round2(totalUsd),
+      filledShares: round4(totalShares),
+      vwap,
+      worstPrice,
+      slippageBps,
+      unfilledUsd: round2(remUsd),
+      estBuilderFeeUsd,
+      builderFeeBps
+    },
+    ev,
+    topBids: bids.slice(0, 5),
+    topAsks: asks.slice(0, 5)
+  };
+}
+
+async function buildUnsignedClobV2Order(
+  {
+    tokenId = "",
+    slug = "",
+    conditionId = "",
+    outcome = "Yes",
+    side = "BUY",
+    price,
+    usd = null,
+    shares = null,
+    orderType = "GTC",
+    signatureType = 0,
+    maker = "",
+    signer = ""
+  },
+  env = {},
+  { fetchImpl = globalThis.fetch } = {}
+) {
+  const resolved = await resolveTokenForTrade({ tokenId, slug, conditionId, outcome }, { fetchImpl });
+  const bookRes = await fetchImpl(
+    `${POLY_CLOB_URL}/book?token_id=${encodeURIComponent(resolved.tokenId)}`,
+    { headers: { "user-agent": USER_AGENT, accept: "application/json" } }
+  );
+  if (!bookRes.ok) {
+    const err = new Error(`Polymarket CLOB orderbook returned HTTP ${bookRes.status}.`);
+    err.status = 502;
+    throw err;
+  }
+  const book = await bookRes.json();
+  const tickSize = String(book.tick_size || "0.01");
+  const prec = tickPrecision(tickSize);
+  const cleanPrice = floorDecimals(price, prec.price);
+  if (!(cleanPrice > 0 && cleanPrice < 1)) {
+    const err = new Error(`Price must be strictly between 0 and 1 after tick rounding (${tickSize}).`);
+    err.status = 400;
+    throw err;
+  }
+  let cleanShares;
+  if (shares !== null && shares !== undefined && shares > 0) {
+    cleanShares = floorDecimals(shares, prec.size);
+  } else if (usd !== null && usd !== undefined && usd > 0) {
+    cleanShares = floorDecimals(Number(usd) / cleanPrice, prec.size);
+  } else {
+    const err = new Error("Provide either usd or shares (> 0).");
+    err.status = 400;
+    throw err;
+  }
+  const minOrderSize = toNum(book.min_order_size || 5);
+  if (cleanShares < minOrderSize) {
+    const err = new Error(
+      `Order size ${cleanShares} shares is below Polymarket minimum (${minOrderSize} shares) for this market.`
+    );
+    err.status = 400;
+    throw err;
+  }
+  const cleanUsd = floorDecimals(cleanShares * cleanPrice, prec.amount);
+  const usdAtomic = String(Math.round(cleanUsd * 1e6));
+  const sharesAtomic = String(Math.round(cleanShares * 1e6));
+  const upperSide = String(side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+  const { marketVersion, domain } = resolveExchangeDomain(book);
+  const builderCfg = getBuilderConfig(env);
+  const feeBps = orderType === "FAK" ? builderCfg.takerFeeBps : builderCfg.makerFeeBps;
+  const zeroAddr = "0x0000000000000000000000000000000000000000";
+  const order = {
+    salt: randomSalt48(),
+    maker: maker || signer || zeroAddr,
+    signer: signer || zeroAddr,
+    tokenId: resolved.tokenId,
+    makerAmount: upperSide === "BUY" ? usdAtomic : sharesAtomic,
+    takerAmount: upperSide === "BUY" ? sharesAtomic : usdAtomic,
+    side: upperSide,
+    signatureType,
+    timestamp: String(Date.now()),
+    metadata: POLY_ZERO_BYTES32,
+    builder: builderCfg.builderCode,
+    expiration: "0"
+  };
+  const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+  return {
+    tier: "free",
+    nonCustodial: true,
+    assetId: resolved.tokenId,
+    market: resolved.market,
+    marketVersion,
+    tickSize,
+    minOrderSize,
+    orderType,
+    amounts: {
+      side: upperSide,
+      price: cleanPrice,
+      shares: cleanShares,
+      notionalUsd: round4(cleanUsd),
+      makerAmount: order.makerAmount,
+      takerAmount: order.takerAmount
+    },
+    order,
+    eip712: {
+      primaryType: "Order",
+      domain,
+      types: CLOB_V2_EIP712_TYPES,
+      message: {
+        ...order,
+        side: upperSide === "SELL" ? 1 : 0
+      }
+    },
+    builder: {
+      builderCode: builderCfg.builderCode,
+      builderCodeActive: builderCfg.builderCodeActive,
+      takerFeeBps: builderCfg.takerFeeBps,
+      makerFeeBps: builderCfg.makerFeeBps,
+      feeBps,
+      estBuilderFeeUsd: round4(cleanUsd * (feeBps / 10000)),
+      disclosure: builderCfg.disclosure
+    },
+    submitEndpoint: `${baseUrl}/api/trade/submit`
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Interactive Telegram Bot Webhook (POST /tg/webhook)                */
+/* ------------------------------------------------------------------ */
+
+const TG_BOT_USERNAME = "shoptest36339_bot";
+
+async function callTelegramApi(botToken, method, payload) {
+  const url = `https://api.telegram.org/bot${botToken}/${method}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await globalThis.fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const text = await res.text().catch(() => "");
+    return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
+  } catch (err) {
+    return { ok: false, status: 0, body: String(err?.message || err).slice(0, 160) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function tgOpenButton(label, baseUrl, isPrivate) {
+  const tmaUrl = `${baseUrl}/tma`;
+  return isPrivate
+    ? { text: label, web_app: { url: tmaUrl } }
+    : { text: label, url: tmaUrl };
+}
+
+function tgStartKeyboard(baseUrl, isPrivate) {
+  return {
+    inline_keyboard: [
+      [tgOpenButton("⚡ Open Radar & Quick Trade", baseUrl, isPrivate)],
+      [
+        { text: "🐋 Live Whales", callback_data: "whales" },
+        { text: "⚖️ UMA Disputes", callback_data: "uma" }
+      ],
+      [{ text: "➕ Add to Group", url: `https://t.me/${TG_BOT_USERNAME}?startgroup=true` }]
+    ]
+  };
+}
+
+function tgStartText(env) {
+  const cfg = getBuilderConfig(env);
+  return [
+    "⚡ <b>Sharp · Polymarket Radar</b>",
+    "",
+    "Live Polymarket whale prints, multi-wallet convergence clusters, UMA Optimistic Oracle disputes, and non-custodial CLOB V2 Quick Trade.",
+    "",
+    "<b>Commands</b>",
+    "• /whales — Top 5 live whale prints",
+    "• /clusters — Top 3 multi-wallet convergence signals",
+    "• /uma — Active UMA Optimistic Oracle disputes",
+    "• /help — Show commands &amp; Quick Trade launcher",
+    "",
+    `<i>Non-custodial CLOB V2 routing (${cfg.takerFeeBps} bps taker / ${cfg.makerFeeBps} bps maker). Wallet signs locally; Sharp never holds keys.</i>`
+  ].join("\n");
+}
+
+function formatTgWhalesHtml(snapshot) {
+  const trades = (snapshot?.signals || []).filter((s) => s.kind === "trade");
+  const list = (trades.length ? trades : snapshot?.signals || []).slice(0, 5);
+  if (!list.length) {
+    return "🐋 <b>Live Polymarket Whales</b>\n\nNo whale prints above threshold in the latest window. Tap Refresh in a moment.";
+  }
+  const lines = ["🐋 <b>Top 5 Live Polymarket Whale Prints</b>", ""];
+  list.forEach((s, i) => {
+    const q = escapeHtml(truncateText(s.question || "Polymarket market", 90));
+    const side = escapeHtml(String(s.side || "BUY"));
+    const outcome = escapeHtml(String(s.outcome || ""));
+    const price = Number(s.price || 0).toFixed(3);
+    const wallet = escapeHtml(String(s.walletMasked || maskWallet(s.wallet) || "whale"));
+    const score = Number(s.sharpScore || 0);
+    lines.push(
+      `${i + 1}. <b>${q}</b>\n   ${side} ${outcome} · <b>${formatUsd(Number(s.notionalUsd || 0))}</b> @ <code>${price}</code> · Score <b>${score}/100</b> · <code>${wallet}</code>`
+    );
+  });
+  return lines.join("\n");
+}
+
+function formatTgClustersHtml(snapshot) {
+  const clusters = (snapshot?.signals || []).filter((s) => s.kind === "cluster").slice(0, 3);
+  if (!clusters.length) {
+    return "🎯 <b>Multi-Wallet Convergence Clusters</b>\n\nNo 3+ wallet convergence clusters active in the latest scan window. Check /whales for live single-wallet prints.";
+  }
+  const lines = ["🎯 <b>Top 3 Multi-Wallet Convergence Clusters</b>", ""];
+  clusters.forEach((c, i) => {
+    const q = escapeHtml(truncateText(c.question || "Polymarket market", 90));
+    const side = escapeHtml(String(c.side || "BUY"));
+    const outcome = escapeHtml(String(c.outcome || ""));
+    const price = Number(c.price || 0).toFixed(3);
+    lines.push(
+      `${i + 1}. <b>${q}</b>\n   👥 <b>${Number(c.walletCount || 0)} wallets</b> · ${side} ${outcome} · <b>${formatUsd(Number(c.notionalUsd || 0))}</b> @ <code>${price}</code> · Score <b>${Number(c.sharpScore || 0)}/100</b>`
+    );
+  });
+  return lines.join("\n");
+}
+
+function formatTgUmaHtml(watch) {
+  const list = (watch?.opportunities || []).slice(0, 5);
+  if (!list.length) {
+    return "⚖️ <b>UMA Optimistic Oracle Disputes</b>\n\nNo active disputed or proposed UMA markets detected right now.";
+  }
+  const lines = ["⚖️ <b>Active UMA Optimistic Oracle Radar</b>", ""];
+  list.forEach((m, i) => {
+    const q = escapeHtml(truncateText(m.question || "UMA market", 90));
+    const icon = m.status === "disputed" ? "🚨" : "⏳";
+    const status = escapeHtml(String(m.status || "proposed").toUpperCase());
+    const yesP = Number(m.yesPrice || 0).toFixed(2);
+    const noP = Number(m.noPrice || 0).toFixed(2);
+    lines.push(
+      `${i + 1}. ${icon} <b>${q}</b>\n   Risk <b>${Number(m.disputeScore || 0)}/100</b> (${status}) · YES <code>${yesP}</code> / NO <code>${noP}</code> · Vol ${formatUsd(Number(m.volumeUsd || 0))}`
+    );
+  });
+  return lines.join("\n");
+}
+
+async function buildTgView(action, env, baseUrl, isPrivate) {
+  if (action === "whales") {
+    const snapshot = await getSnapshot(env);
+    return {
+      text: formatTgWhalesHtml(snapshot),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            tgOpenButton("⚡ Quick Trade", baseUrl, isPrivate),
+            { text: "🔄 Refresh", callback_data: "whales" }
+          ],
+          [{ text: "⚖️ UMA Disputes", callback_data: "uma" }]
+        ]
+      }
+    };
+  }
+  if (action === "clusters") {
+    const snapshot = await getSnapshot(env);
+    return {
+      text: formatTgClustersHtml(snapshot),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            tgOpenButton("⚡ Open Radar", baseUrl, isPrivate),
+            { text: "🔄 Refresh", callback_data: "clusters" }
+          ]
+        ]
+      }
+    };
+  }
+  if (action === "uma") {
+    const watch = await loadOracleWatch(env);
+    return {
+      text: formatTgUmaHtml(watch),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            tgOpenButton("⚡ Quick Trade", baseUrl, isPrivate),
+            { text: "🔄 Refresh", callback_data: "uma" }
+          ],
+          [{ text: "🐋 Live Whales", callback_data: "whales" }]
+        ]
+      }
+    };
+  }
+  return {
+    text: tgStartText(env),
+    reply_markup: tgStartKeyboard(baseUrl, isPrivate)
+  };
+}
+
+async function handleTgInlineQuery(env, iq, baseUrl) {
+  const q = String(iq?.query || "").trim().toLowerCase();
+  const [snapRes, umaRes] = await Promise.allSettled([getSnapshot(env), loadOracleWatch(env)]);
+  const signals = snapRes.status === "fulfilled" ? snapRes.value?.signals || [] : [];
+  const disputes = umaRes.status === "fulfilled" ? umaRes.value?.opportunities || [] : [];
+
+  const matches = (str) => !q || String(str || "").toLowerCase().includes(q);
+  const results = [];
+
+  for (const s of signals.filter((x) => matches(x.question) || matches(x.slug)).slice(0, 5)) {
+    const title = `🐋 ${truncateText(s.question || "Polymarket Whale", 65)}`;
+    const desc = `${s.side} ${s.outcome || ""} · ${formatUsd(Number(s.notionalUsd || 0))} @ ${Number(s.price || 0).toFixed(3)} · Score ${Number(s.sharpScore || 0)}/100`;
+    const html = [
+      `🐋 <b>${escapeHtml(truncateText(s.question || "Polymarket Whale", 180))}</b>`,
+      `📊 <b>${escapeHtml(s.side)} ${escapeHtml(s.outcome || "")}</b> · <b>${formatUsd(Number(s.notionalUsd || 0))}</b> @ <code>${Number(s.price || 0).toFixed(3)}</code>`,
+      `⚡ Sharp Score: <b>${Number(s.sharpScore || 0)}/100</b> · Wallet: <code>${escapeHtml(s.walletMasked || maskWallet(s.wallet) || "whale")}</code>`
+    ].join("\n");
+    results.push({
+      type: "article",
+      id: `w-${String(s.id || results.length).slice(-48)}`,
+      title,
+      description: desc.slice(0, 120),
+      input_message_content: {
+        message_text: html,
+        parse_mode: "HTML",
+        disable_web_page_preview: true
+      },
+      reply_markup: {
+        inline_keyboard: [[{ text: "⚡ Quick Trade on Sharp", url: `${baseUrl}/tma` }]]
+      }
+    });
+  }
+
+  for (const m of disputes.filter((x) => matches(x.question) || matches(x.slug)).slice(0, 5)) {
+    const title = `⚖️ UMA ${String(m.status || "").toUpperCase()}: ${truncateText(m.question || "UMA market", 55)}`;
+    const desc = `Risk ${Number(m.disputeScore || 0)}/100 · YES ${Number(m.yesPrice || 0).toFixed(2)} / NO ${Number(m.noPrice || 0).toFixed(2)} · Vol ${formatUsd(Number(m.volumeUsd || 0))}`;
+    const html = [
+      `⚖️ <b>UMA ${escapeHtml(String(m.status || "").toUpperCase())} · Risk ${Number(m.disputeScore || 0)}/100</b>`,
+      `<b>${escapeHtml(truncateText(m.question || "UMA market", 180))}</b>`,
+      `YES <code>${Number(m.yesPrice || 0).toFixed(2)}</code> / NO <code>${Number(m.noPrice || 0).toFixed(2)}</code> · Vol ${formatUsd(Number(m.volumeUsd || 0))}`
+    ].join("\n");
+    results.push({
+      type: "article",
+      id: `u-${String(m.id || results.length).slice(-48)}`,
+      title,
+      description: desc.slice(0, 120),
+      input_message_content: {
+        message_text: html,
+        parse_mode: "HTML",
+        disable_web_page_preview: true
+      },
+      reply_markup: {
+        inline_keyboard: [[{ text: "⚡ Quick Trade on Sharp", url: `${baseUrl}/tma` }]]
+      }
+    });
+  }
+
+  await callTelegramApi(env.SHARP_TG_BOT_TOKEN, "answerInlineQuery", {
+    inline_query_id: iq.id,
+    results: results.slice(0, 10),
+    cache_time: 20,
+    is_personal: false
+  });
+}
+
+async function handleTgWebhook(request, env) {
+  const botToken = String(env.SHARP_TG_BOT_TOKEN || "").trim();
+  if (!botToken) {
+    return errorResponse(503, "tg_not_configured", "SHARP_TG_BOT_TOKEN is not configured on this Worker.");
+  }
+  const expectedSecret = String(env.SHARP_TG_WEBHOOK_SECRET || "").trim();
+  const suppliedSecret = String(request.headers.get("x-telegram-bot-api-secret-token") || "").trim();
+  if (
+    !expectedSecret ||
+    !suppliedSecret ||
+    !timingSafeEqual(new TextEncoder().encode(suppliedSecret), new TextEncoder().encode(expectedSecret))
+  ) {
+    return errorResponse(401, "tg_unauthorized", "Missing or invalid X-Telegram-Bot-Api-Secret-Token.");
+  }
+
+  const update = await readJson(request);
+  if (!update || typeof update !== "object" || Array.isArray(update)) {
+    return errorResponse(400, "invalid_update", "Body must be a Telegram update JSON object.");
+  }
+
+  const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+  try {
+    if (update.inline_query) {
+      await handleTgInlineQuery(env, update.inline_query, baseUrl);
+      return jsonResponse({ ok: true, handled: "inline_query" });
+    }
+
+    if (update.callback_query) {
+      const cb = update.callback_query;
+      const data = String(cb.data || "").trim().toLowerCase();
+      const action = ["whales", "clusters", "uma"].includes(data) ? data : "start";
+      const chat = cb.message?.chat;
+      const isPrivate = !chat?.type || chat.type === "private";
+      await callTelegramApi(botToken, "answerCallbackQuery", { callback_query_id: cb.id });
+      if (chat?.id) {
+        const view = await buildTgView(action, env, baseUrl, isPrivate);
+        let edited = { ok: false };
+        if (cb.message?.message_id) {
+          edited = await callTelegramApi(botToken, "editMessageText", {
+            chat_id: chat.id,
+            message_id: cb.message.message_id,
+            text: view.text,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+            reply_markup: view.reply_markup
+          });
+        }
+        if (!edited.ok) {
+          await callTelegramApi(botToken, "sendMessage", {
+            chat_id: chat.id,
+            text: view.text,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+            reply_markup: view.reply_markup
+          });
+        }
+      }
+      return jsonResponse({ ok: true, handled: `callback:${action}` });
+    }
+
+    const msg = update.message;
+    if (msg && msg.chat?.id) {
+      const rawText = String(msg.text || "").trim();
+      const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s|$)/);
+      const cmd = cmdMatch ? cmdMatch[1].toLowerCase() : "";
+      const isPrivate = !msg.chat?.type || msg.chat.type === "private";
+      let action = null;
+      if (cmd === "start" || cmd === "help") action = "start";
+      else if (cmd === "whales") action = "whales";
+      else if (cmd === "clusters") action = "clusters";
+      else if (cmd === "uma") action = "uma";
+      else if (isPrivate && rawText) action = "start";
+
+      if (action) {
+        const view = await buildTgView(action, env, baseUrl, isPrivate);
+        await callTelegramApi(botToken, "sendMessage", {
+          chat_id: msg.chat.id,
+          text: view.text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          reply_markup: view.reply_markup
+        });
+        return jsonResponse({ ok: true, handled: `command:${action}` });
+      }
+    }
+    return jsonResponse({ ok: true, handled: "ignored" });
+  } catch (err) {
+    console.error("sharp_tg_webhook_err", String(err?.message || err));
+    return jsonResponse({ ok: false, error: "tg_handler_error" }, 200);
+  }
+}
+
 const PAGE_HTML = "__PAGE_HTML__";
 
 export async function fetch(request, env = {}, ctx = {}) {
@@ -5481,6 +6457,13 @@ export async function fetch(request, env = {}, ctx = {}) {
       return await handleTradeSubmit(request, env);
     }
 
+    if (path === "/tg/webhook") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST for Telegram webhook updates.");
+      }
+      return await handleTgWebhook(request, env);
+    }
+
     if (path === "/api/pro/signals") {
       if (request.method !== "GET") {
         return errorResponse(405, "method_not_allowed", "Use GET for signals.");
@@ -5560,6 +6543,7 @@ export async function fetch(request, env = {}, ctx = {}) {
       );
     }
     if (path === "/.well-known/mcp.json") {
+      const builder = getBuilderConfig(env);
       return jsonResponse({
         name: "org.dpdns.monis/sharp-radar",
         title: "Sharp Polymarket Whale & Sharp-Move MCP",
@@ -5567,6 +6551,13 @@ export async function fetch(request, env = {}, ctx = {}) {
         protocolVersion: "2025-03-26",
         endpoint: "https://sharp.monis.dpdns.org/mcp",
         auth: "none",
+        tools: MCP_TOOLS.map((t) => t.name),
+        builder: {
+          protocol: builder.protocol,
+          builderCodeActive: builder.builderCodeActive,
+          takerFeeBps: builder.takerFeeBps,
+          makerFeeBps: builder.makerFeeBps
+        },
         registry: "https://registry.modelcontextprotocol.io/v0.1/servers/org.dpdns.monis%2Fsharp-radar/versions/latest",
         glama: "https://glama.ai/mcp/connectors/io.github.adityawirawan002/sharp",
         executionRail: "https://route.monis.dpdns.org"

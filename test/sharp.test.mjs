@@ -1503,10 +1503,19 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
     ENV
   );
   const listBody = await list.json();
-  assert.equal(listBody.result.tools.length, 3);
+  assert.equal(listBody.result.tools.length, 8);
   assert.deepEqual(
     listBody.result.tools.map((tool) => tool.name),
-    ["get_sharp_signals", "get_pro_signals", "get_uma_disputes"]
+    [
+      "get_sharp_signals",
+      "get_pro_signals",
+      "get_uma_disputes",
+      "sharp_scan_whales",
+      "sharp_scan_clusters",
+      "sharp_scan_uma_disputes",
+      "sharp_orderbook_sizing",
+      "sharp_build_clob_v2_order"
+    ]
   );
 
   const free = await worker.fetch(
@@ -2717,6 +2726,357 @@ test("CLOB V2 builder config, remote HMAC signer, trade context, and Telegram Mi
   const tmaHtml = await tmaRes.text();
   assert.match(tmaHtml, /id="qt-modal"/);
   assert.match(tmaHtml, /Quick Trade · CLOB V2/);
+});
+
+test("MCP sharp_* Polymarket tools and /.well-known/mcp.json work end-to-end", async () => {
+  const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
+  const activeEnv = {
+    ...ENV,
+    POLY_BUILDER_CODE: activeCode,
+    POLY_BUILDER_TAKER_FEE_BPS: "15",
+    POLY_BUILDER_MAKER_FEE_BPS: "5"
+  };
+
+  // /.well-known/mcp.json exposes all tools and builder status
+  const wkRes = await worker.fetch(request("/.well-known/mcp.json"), activeEnv);
+  assert.equal(wkRes.status, 200);
+  const wk = await wkRes.json();
+  assert.equal(wk.endpoint, "https://sharp.monis.dpdns.org/mcp");
+  assert.ok(wk.tools.includes("sharp_scan_whales"));
+  assert.ok(wk.tools.includes("sharp_build_clob_v2_order"));
+  assert.equal(wk.builder.builderCodeActive, true);
+
+  // Prepare mocked snapshot + UMA + CLOB orderbook
+  const { trades, markets } = twelveTrades();
+  const clusterCond = "0x" + "cc".repeat(32);
+  for (let i = 0; i < 3; i += 1) {
+    trades.push(
+      trade({
+        wallet: "0x" + `a${i}`.repeat(20),
+        conditionId: clusterCond,
+        size: 4000,
+        price: 0.55,
+        ts: NOW - 20 - i * 5,
+        tx: "0x" + `c${i}`.repeat(32),
+        title: "Cluster Convergence Market"
+      })
+    );
+  }
+  markets.push(market({ conditionId: clusterCond, question: "Cluster Convergence Market" }));
+  const { disputed, proposed } = fifteenDisputes();
+  const origFetch = globalThis.fetch;
+  __resetSnapshotCache();
+  __resetOracleWatchCache();
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("data-api.polymarket.com")) {
+        return responseJson({
+          data: trades,
+          pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+        });
+      }
+      if (u.includes("uma_resolution_status=disputed")) {
+        return new Response(JSON.stringify(disputed), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("uma_resolution_status=proposed")) {
+        return new Response(JSON.stringify(proposed), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("gamma-api.polymarket.com")) {
+        return new Response(JSON.stringify(markets), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("clob.polymarket.com/book")) {
+        return new Response(
+          JSON.stringify({
+            asset_id: "987654321012345",
+            version: "v2",
+            neg_risk: false,
+            tick_size: "0.01",
+            min_order_size: "5",
+            bids: [{ price: "0.49", size: "500" }],
+            asks: [
+              { price: "0.50", size: "100" },
+              { price: "0.52", size: "500" }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    // 1) sharp_scan_whales
+    const whalesRes = await worker.fetch(
+      jsonRequest("/mcp", {
+        jsonrpc: "2.0",
+        id: 101,
+        method: "tools/call",
+        params: { name: "sharp_scan_whales", arguments: { min_usd: 1000, limit: 5 } }
+      }),
+      activeEnv
+    );
+    const whalesBody = await whalesRes.json();
+    assert.ok(whalesBody.result.structuredContent.count > 0);
+    assert.equal(whalesBody.result.structuredContent.whales[0].kind, "trade");
+    assert.equal(whalesBody.result.structuredContent.builder.builderCode, activeCode);
+
+    // 2) sharp_scan_clusters
+    const clustersRes = await worker.fetch(
+      jsonRequest("/mcp", {
+        jsonrpc: "2.0",
+        id: 102,
+        method: "tools/call",
+        params: { name: "sharp_scan_clusters", arguments: { min_wallets: 2, limit: 5 } }
+      }),
+      activeEnv
+    );
+    const clustersBody = await clustersRes.json();
+    assert.ok(clustersBody.result.structuredContent.count >= 1);
+    assert.equal(clustersBody.result.structuredContent.clusters[0].kind, "cluster");
+    assert.equal(clustersBody.result.structuredContent.clusters[0].walletCount, 3);
+    assert.equal(clustersBody.result.structuredContent.builder.builderCodeActive, true);
+
+    // 3) sharp_scan_uma_disputes
+    const umaRes = await worker.fetch(
+      jsonRequest("/mcp", {
+        jsonrpc: "2.0",
+        id: 103,
+        method: "tools/call",
+        params: { name: "sharp_scan_uma_disputes", arguments: { status: "disputed", limit: 4 } }
+      }),
+      activeEnv
+    );
+    const umaBody = await umaRes.json();
+    assert.equal(umaBody.result.structuredContent.count, 4);
+    assert.equal(umaBody.result.structuredContent.opportunities[0].status, "disputed");
+
+    // 4) sharp_orderbook_sizing
+    const bookRes = await worker.fetch(
+      jsonRequest("/mcp", {
+        jsonrpc: "2.0",
+        id: 104,
+        method: "tools/call",
+        params: {
+          name: "sharp_orderbook_sizing",
+          arguments: { tokenId: "987654321012345", side: "BUY", usd: 102, true_prob: 0.65 }
+        }
+      }),
+      activeEnv
+    );
+    const bookBody = await bookRes.json();
+    const bookData = bookBody.result.structuredContent;
+    assert.equal(bookData.marketVersion, "v2");
+    assert.equal(bookData.simulation.filledUsd, 102);
+    assert.equal(bookData.simulation.filledShares, 200);
+    assert.ok(bookData.ev.edgePct > 10);
+    assert.ok(bookData.ev.quarterKellyPct > 0);
+
+    // 5) sharp_build_clob_v2_order
+    const orderRes = await worker.fetch(
+      jsonRequest("/mcp", {
+        jsonrpc: "2.0",
+        id: 105,
+        method: "tools/call",
+        params: {
+          name: "sharp_build_clob_v2_order",
+          arguments: {
+            tokenId: "987654321012345",
+            side: "BUY",
+            price: 0.52,
+            shares: 20,
+            orderType: "FAK"
+          }
+        }
+      }),
+      activeEnv
+    );
+    const orderBody = await orderRes.json();
+    const orderData = orderBody.result.structuredContent;
+    assert.equal(orderData.nonCustodial, true);
+    assert.equal(orderData.order.builder, activeCode);
+    assert.equal(orderData.order.makerAmount, "10400000");
+    assert.equal(orderData.order.takerAmount, "20000000");
+    assert.equal(orderData.eip712.primaryType, "Order");
+    assert.equal(orderData.eip712.domain.version, "3");
+    assert.equal(orderData.eip712.message.builder, activeCode);
+    assert.equal(orderData.builder.feeBps, 15);
+    assert.match(orderData.builder.disclosure, /15\/5 bps/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("POST /tg/webhook enforces secret auth and handles /start, /whales, /clusters, /uma, callback_query, and inline_query", async () => {
+  const tgEnv = {
+    ...ENV,
+    SHARP_TG_BOT_TOKEN: "123456:TEST_BOT_TOKEN",
+    SHARP_TG_WEBHOOK_SECRET: "tg-secret-token-xyz-999",
+    POLY_BUILDER_CODE: "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88"
+  };
+
+  // 1) 401 on missing or wrong secret token
+  const noSecret = await worker.fetch(
+    jsonRequest("/tg/webhook", { update_id: 1, message: { chat: { id: 10 }, text: "/start" } }),
+    tgEnv
+  );
+  assert.equal(noSecret.status, 401);
+
+  const badSecret = await worker.fetch(
+    jsonRequest(
+      "/tg/webhook",
+      { update_id: 1, message: { chat: { id: 10 }, text: "/start" } },
+      { "x-telegram-bot-api-secret-token": "wrong-secret" }
+    ),
+    tgEnv
+  );
+  assert.equal(badSecret.status, 401);
+
+  const { trades, markets } = twelveTrades();
+  const clusterCond = "0x" + "dd".repeat(32);
+  for (let i = 0; i < 3; i += 1) {
+    trades.push(
+      trade({
+        wallet: "0x" + `b${i}`.repeat(20),
+        conditionId: clusterCond,
+        size: 3500,
+        price: 0.5,
+        ts: NOW - 15 - i * 5,
+        tx: "0x" + `d${i}`.repeat(32),
+        title: "TG Cluster Market"
+      })
+    );
+  }
+  markets.push(market({ conditionId: clusterCond, question: "TG Cluster Market" }));
+  const { disputed, proposed } = fifteenDisputes();
+  const tgCalls = [];
+  const origFetch = globalThis.fetch;
+  __resetSnapshotCache();
+  __resetOracleWatchCache();
+  try {
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.startsWith("https://api.telegram.org/bot")) {
+        const method = u.split("/").pop();
+        const payload = init.body ? JSON.parse(init.body) : {};
+        tgCalls.push({ method, payload });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      if (u.includes("data-api.polymarket.com")) {
+        return responseJson({
+          data: trades,
+          pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+        });
+      }
+      if (u.includes("uma_resolution_status=disputed")) {
+        return new Response(JSON.stringify(disputed), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("uma_resolution_status=proposed")) {
+        return new Response(JSON.stringify(proposed), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("gamma-api.polymarket.com")) {
+        return new Response(JSON.stringify(markets), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const hdr = { "x-telegram-bot-api-secret-token": tgEnv.SHARP_TG_WEBHOOK_SECRET };
+
+    // 2) /start in private chat -> WebApp button + callbacks + Add to Group
+    const startRes = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 2, message: { chat: { id: 1001, type: "private" }, text: "/start" } }, hdr),
+      tgEnv
+    );
+    assert.equal(startRes.status, 200);
+    const startCall = tgCalls.at(-1);
+    assert.equal(startCall.method, "sendMessage");
+    assert.match(startCall.payload.text, /Sharp · Polymarket Radar/);
+    assert.equal(
+      startCall.payload.reply_markup.inline_keyboard[0][0].web_app.url,
+      "https://sharp.monis.dpdns.org/tma"
+    );
+    assert.equal(startCall.payload.reply_markup.inline_keyboard[1][0].callback_data, "whales");
+    assert.equal(startCall.payload.reply_markup.inline_keyboard[1][1].callback_data, "uma");
+    assert.match(startCall.payload.reply_markup.inline_keyboard[2][0].url, /startgroup=true/);
+
+    // 3) /whales
+    const whalesRes = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 3, message: { chat: { id: 1001, type: "private" }, text: "/whales" } }, hdr),
+      tgEnv
+    );
+    assert.equal(whalesRes.status, 200);
+    const whalesCall = tgCalls.at(-1);
+    assert.equal(whalesCall.method, "sendMessage");
+    assert.match(whalesCall.payload.text, /Top 5 Live Polymarket Whale Prints/);
+    assert.equal(whalesCall.payload.reply_markup.inline_keyboard[0][1].callback_data, "whales");
+
+    // 4) /clusters
+    const clustersRes = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 4, message: { chat: { id: 1001, type: "private" }, text: "/clusters" } }, hdr),
+      tgEnv
+    );
+    assert.equal(clustersRes.status, 200);
+    assert.match(tgCalls.at(-1).payload.text, /Top 3 Multi-Wallet Convergence Clusters/);
+    assert.match(tgCalls.at(-1).payload.text, /3 wallets/);
+
+    // 5) /uma
+    const umaRes = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 5, message: { chat: { id: 1001, type: "private" }, text: "/uma" } }, hdr),
+      tgEnv
+    );
+    assert.equal(umaRes.status, 200);
+    const umaCall = tgCalls.at(-1);
+    assert.match(umaCall.payload.text, /Active UMA Optimistic Oracle Radar/);
+    assert.match(umaCall.payload.text, /Risk/);
+
+    // 6) callback_query ("whales") -> answerCallbackQuery + editMessageText
+    const cbRes = await worker.fetch(
+      jsonRequest(
+        "/tg/webhook",
+        {
+          update_id: 6,
+          callback_query: {
+            id: "cbq-1",
+            data: "whales",
+            message: { message_id: 55, chat: { id: 1001, type: "private" } }
+          }
+        },
+        hdr
+      ),
+      tgEnv
+    );
+    assert.equal(cbRes.status, 200);
+    assert.equal(tgCalls.at(-2).method, "answerCallbackQuery");
+    assert.equal(tgCalls.at(-2).payload.callback_query_id, "cbq-1");
+    assert.equal(tgCalls.at(-1).method, "editMessageText");
+    assert.match(tgCalls.at(-1).payload.text, /Top 5 Live Polymarket Whale Prints/);
+
+    // 7) inline_query -> answerInlineQuery with Quick Trade button
+    const iqRes = await worker.fetch(
+      jsonRequest(
+        "/tg/webhook",
+        {
+          update_id: 7,
+          inline_query: { id: "iq-99", query: "" }
+        },
+        hdr
+      ),
+      tgEnv
+    );
+    assert.equal(iqRes.status, 200);
+    const iqCall = tgCalls.at(-1);
+    assert.equal(iqCall.method, "answerInlineQuery");
+    assert.equal(iqCall.payload.inline_query_id, "iq-99");
+    assert.ok(iqCall.payload.results.length > 0);
+    assert.equal(
+      iqCall.payload.results[0].reply_markup.inline_keyboard[0][0].text,
+      "⚡ Quick Trade on Sharp"
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 /* ------------------------------------------------------------------ */
