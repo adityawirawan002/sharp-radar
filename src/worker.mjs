@@ -1929,14 +1929,138 @@ export async function loadWalletMirror(
 
   const fetchLimit = Math.min(50, Math.max(cap * 2, 25));
   const url = `${POSITIONS_URL}?user=${encodeURIComponent(normalizedAddr)}&status=OPEN&sort_by=${encodeURIComponent(apiSort)}&sort_direction=DESC&limit=${fetchLimit}`;
-  const raw = await fetchJson(url, { fetchImpl, timeoutMs: 10000 });
-  const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
-  const firstNamed = rows.find((r) => r && (r.name || r.user_name));
-  const walletName = String(firstNamed?.name || firstNamed?.user_name || "").trim() || shortAddr(normalizedAddr);
+  let rows = [];
+  let source = "polymarket_v2_positions";
+  let walletName = shortAddr(normalizedAddr);
+  let allNormalized = [];
 
-  const allNormalized = rows
-    .map((row) => normalizeWalletPosition(row))
-    .filter((p) => p.size > 0);
+  try {
+    const raw = await fetchJson(url, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
+    rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+    const firstNamed = rows.find((r) => r && (r.name || r.user_name));
+    walletName = String(firstNamed?.name || firstNamed?.user_name || "").trim() || shortAddr(normalizedAddr);
+    allNormalized = rows
+      .map((row) => normalizeWalletPosition(row))
+      .filter((p) => p.size > 0);
+  } catch (posErr) {
+    // Fallback when /v2/positions is edge-rate-limited (e.g. HTTP 429): reconstruct active positions from /v2/trades?user=... + live Gamma prices
+    source = "polymarket_v2_trades_fallback";
+    const tradesUrl = `${TRADES_URL}?user=${encodeURIComponent(normalizedAddr)}&limit=100`;
+    const tRaw = await fetchJson(tradesUrl, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
+    const tRows = Array.isArray(tRaw) ? tRaw : Array.isArray(tRaw?.data) ? tRaw.data : [];
+    const firstNamed = tRows.find((r) => r && (r.name || r.user_name || r.pseudonym));
+    walletName = String(firstNamed?.name || firstNamed?.user_name || firstNamed?.pseudonym || "").trim() || shortAddr(normalizedAddr);
+
+    const byToken = new Map();
+    for (const t of tRows) {
+      const tok = String(t.token_id || t.asset || "").trim();
+      if (!tok) continue;
+      const side = String(t.side || "BUY").toUpperCase();
+      const sz = toNum(t.size);
+      const px = toNum(t.price);
+      if (sz <= 0) continue;
+      const cur = byToken.get(tok) || {
+        token_id: tok,
+        condition_id: String(t.condition_id || t.conditionId || ""),
+        title: String(t.title || t.market || "Polymarket Market"),
+        slug: String(t.slug || ""),
+        event_slug: String(t.event_slug || t.eventSlug || t.slug || ""),
+        outcome: String(t.outcome || "Yes"),
+        outcome_index: Number(t.outcome_index ?? 0),
+        buySize: 0,
+        buyCost: 0,
+        sellSize: 0,
+        latestPrice: px,
+        latestTs: Number(t.timestamp || 0)
+      };
+      if (side === "SELL") {
+        cur.sellSize += sz;
+      } else {
+        cur.buySize += sz;
+        cur.buyCost += sz * px;
+      }
+      if (Number(t.timestamp || 0) >= cur.latestTs && px > 0 && px < 1) {
+        cur.latestPrice = px;
+        cur.latestTs = Number(t.timestamp || 0);
+      }
+      byToken.set(tok, cur);
+    }
+
+    // Enrich live prices & endDates from Gamma markets by conditionId (best-effort)
+    const condIds = [...new Set([...byToken.values()].map((x) => x.condition_id).filter(Boolean))].slice(0, 20);
+    const marketMap = new Map();
+    if (condIds.length > 0) {
+      try {
+        const gUrl = `${GAMMA_URL}?condition_ids=${encodeURIComponent(condIds.join(","))}&limit=30`;
+        const gRows = await fetchJson(gUrl, { fetchImpl, timeout: 6000 });
+        if (Array.isArray(gRows)) {
+          for (const m of gRows) {
+            if (m && m.conditionId) marketMap.set(String(m.conditionId).toLowerCase(), m);
+          }
+        }
+      } catch {
+        /* best-effort enrichment; fall back to latest trade price */
+      }
+    }
+
+    for (const acc of byToken.values()) {
+      const netSize = acc.buySize - acc.sellSize;
+      if (netSize <= 0.01) continue;
+      const avgPx = acc.buySize > 0 ? acc.buyCost / acc.buySize : acc.latestPrice;
+      const gm = marketMap.get(acc.condition_id.toLowerCase());
+      let curPx = acc.latestPrice > 0 && acc.latestPrice < 1 ? acc.latestPrice : avgPx;
+      let endDate = gm?.endDate || gm?.end_date_iso || null;
+      let oppositeOutcome = acc.outcome.toLowerCase() === "yes" ? "No" : "Yes";
+      let oppositeTokenId = "";
+      if (gm) {
+        if (gm.closed === true) continue;
+        const outs = parseList(gm.outcomes);
+        const prices = parseList(gm.outcomePrices).map(toNum);
+        const toks = parseList(gm.clobTokenIds).map(String);
+        const matchIdx = toks.indexOf(acc.token_id) !== -1
+          ? toks.indexOf(acc.token_id)
+          : outs.findIndex((o) => String(o).toLowerCase() === acc.outcome.toLowerCase());
+        if (matchIdx >= 0 && prices[matchIdx] > 0 && prices[matchIdx] < 1) {
+          curPx = prices[matchIdx];
+        }
+        if (outs.length === 2 && matchIdx >= 0) {
+          const oppIdx = matchIdx === 0 ? 1 : 0;
+          oppositeOutcome = String(outs[oppIdx] || oppositeOutcome);
+          oppositeTokenId = String(toks[oppIdx] || "");
+        }
+      }
+      const entryCost = netSize * avgPx;
+      const curVal = netSize * curPx;
+      const uPnl = curVal - entryCost;
+      allNormalized.push(
+        normalizeWalletPosition({
+          token_id: acc.token_id,
+          opposite_token_id: oppositeTokenId,
+          condition_id: acc.condition_id,
+          title: acc.title,
+          slug: acc.slug,
+          event_slug: acc.event_slug,
+          outcome: acc.outcome,
+          opposite_outcome: oppositeOutcome,
+          outcome_index: acc.outcome_index,
+          current_size: netSize,
+          avg_price: avgPx,
+          current_price: curPx,
+          current_value: curVal,
+          entry_cost_usdc: entryCost,
+          unrealized_pnl: uPnl,
+          total_pnl: uPnl,
+          percent_pnl: entryCost > 0 ? (uPnl / entryCost) * 100 : 0,
+          status: "OPEN",
+          redeemable: false,
+          end_date: endDate
+        })
+      );
+    }
+    if (!allNormalized.length && posErr && !tRows.length) {
+      // Even empty wallets succeed cleanly with 0 positions
+    }
+  }
 
   const openOnly = allNormalized.filter((p) => p.status === "OPEN" && !p.redeemable);
   const chosen = includeRedeemable ? allNormalized : openOnly;
@@ -1962,6 +2086,7 @@ export async function loadWalletMirror(
     shortAddress: shortAddr(normalizedAddr),
     name: walletName,
     sortBy: sortKey,
+    source,
     summary: {
       openPositions: openOnly.length,
       totalFetched: allNormalized.length,

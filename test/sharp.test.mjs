@@ -3289,6 +3289,63 @@ test("GET /api/leaderboard/whales, /api/wallet/mirror, MCP sharp_top_whales & sh
     assert.match(html, /id="tab-copy"/);
     assert.match(html, /Copy Whales/);
     assert.match(html, /⚡ Mirror Trade/);
+
+    // 8) Wallet mirror gracefully falls back to /v2/trades?user=... when /v2/positions returns 429
+    __resetLeaderboardCache();
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith("https://data-api.polymarket.com/v2/positions")) {
+        return new Response("rate limited", { status: 429 });
+      }
+      if (u.startsWith("https://data-api.polymarket.com/v2/trades")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                proxy_wallet: whaleAddr,
+                side: "BUY",
+                token_id: "336967631385756346985276",
+                condition_id: "0x7b04850fb051002dcf0ff0f81125732a8529f194ad01a6c3cc38141cf27a0a96",
+                size: 500,
+                price: 0.4,
+                timestamp: 1798219777,
+                title: "Will Canza launch a token by December 31, 2027?",
+                slug: "will-canza-launch-a-token-by-december-31-2027",
+                event_slug: "will-canza-launch-a-token-by",
+                outcome: "Yes",
+                name: "xtxpleasecallme"
+              }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.startsWith("https://gamma-api.polymarket.com/markets")) {
+        return new Response(
+          JSON.stringify([
+            {
+              conditionId: "0x7b04850fb051002dcf0ff0f81125732a8529f194ad01a6c3cc38141cf27a0a96",
+              closed: false,
+              outcomes: JSON.stringify(["Yes", "No"]),
+              outcomePrices: JSON.stringify(["0.55", "0.45"]),
+              clobTokenIds: JSON.stringify(["336967631385756346985276", "99999999999999999999"]),
+              endDate: "2027-12-31T00:00:00Z"
+            }
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return prevFetch(url);
+    };
+    const fbRes = await worker.fetch(new Request(`https://sharp.monis.dpdns.org/api/wallet/mirror?address=${whaleAddr}`), env);
+    assert.equal(fbRes.status, 200);
+    const fbBody = await fbRes.json();
+    assert.equal(fbBody.ok, true);
+    assert.equal(fbBody.source, "polymarket_v2_trades_fallback");
+    assert.equal(fbBody.count, 1);
+    assert.equal(fbBody.positions[0].curPrice, 0.55);
+    assert.equal(fbBody.positions[0].cashPnl, 75);
   } finally {
     globalThis.fetch = origFetch;
     __resetLeaderboardCache();
