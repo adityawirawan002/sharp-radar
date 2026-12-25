@@ -1368,7 +1368,7 @@
         $("#panel-copy").hidden = state.feedTab !== "copy";
         if (state.feedTab === "uma") loadDisputes();
         if (state.feedTab === "copy") {
-          if (!state.leaderboard) loadWhaleLeaderboardUI();
+          if (!state.leaderboard) loadWhaleLeaderboardUI(!state.selectedWallet);
         }
       }
 
@@ -1418,7 +1418,7 @@
           const data = await api("/api/leaderboard/whales?limit=15&period=week");
           renderWhaleLeaderboard(data);
           if (autoSelectFirst && !state.selectedWallet && data?.whales?.length) {
-            loadWalletMirrorUI(data.whales[0].address, data.whales[0].name);
+            selectFirstActiveWhale(data.whales);
           }
         } catch (err) {
           $("#copy-status").textContent = "Leaderboard unavailable";
@@ -1426,6 +1426,33 @@
             '<div class="empty"><strong>Could not load leaderboard.</strong><p>' + esc(err?.message || "Try again in a moment.") + "</p></div>";
         } finally {
           state.leaderboardLoading = false;
+        }
+      }
+
+      async function selectFirstActiveWhale(whales) {
+        if (!Array.isArray(whales) || !whales.length || state.selectedWallet) return;
+        const candidates = whales.slice(0, 8);
+        for (const w of candidates) {
+          if (state.selectedWallet) return;
+          try {
+            const preview = await api("/api/wallet/mirror?address=" + encodeURIComponent(w.address) + "&limit=25");
+            if (Array.isArray(preview?.positions) && preview.positions.length > 0) {
+              state.selectedWallet = String(w.address).toLowerCase();
+              const input = $("#copy-wallet-input");
+              if (input) input.value = w.address;
+              $$(".whale-card").forEach((card) => {
+                card.classList.toggle("active", String(card.dataset.wallet || "").toLowerCase() === state.selectedWallet);
+              });
+              $("#copy-status").textContent = preview.count + " open positions";
+              renderWalletMirror(preview, w.name || "");
+              return;
+            }
+          } catch {
+            /* continue probing next top whale */
+          }
+        }
+        if (!state.selectedWallet) {
+          loadWalletMirrorUI(whales[0].address, whales[0].name);
         }
       }
 
