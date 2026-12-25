@@ -10,18 +10,23 @@
  * PAGE_HTML assignment below.
  */
 
-const VERSION = "2.1.0";
+const VERSION = "2.2.0";
 const SERVICE = "sharp";
 const BASE_URL = "https://sharp.monis.dpdns.org";
-const USER_AGENT = `Sharp/2.1 (+${BASE_URL})`;
+const USER_AGENT = `Sharp/2.2 (+${BASE_URL})`;
 
 const TRADES_URL = "https://data-api.polymarket.com/v2/trades";
+const LEADERBOARD_URL = "https://data-api.polymarket.com/v2/leaderboard";
+const POSITIONS_URL = "https://data-api.polymarket.com/v2/positions";
 const GAMMA_URL = "https://gamma-api.polymarket.com/markets";
 const UMA_DISPUTED_URL =
   "https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=disputed&order=volume24hr&ascending=false";
 const UMA_PROPOSED_URL =
   "https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=proposed&order=volume24hr&ascending=false";
 const UMA_CACHE_SECONDS = 30;
+const LEADERBOARD_CACHE_TTL_MS = 120_000;
+const LEADERBOARD_KV_TTL_SECONDS = 6 * 60 * 60;
+const WALLET_MIRROR_CACHE_TTL_MS = 30_000;
 const SNAPSHOT_CACHE_KEY = "snapshot:signals:v1";
 const SNAPSHOT_STALE_MAX_MS = 6 * 60 * 60 * 1000;
 const SNAPSHOT_KV_TTL_SECONDS = 6 * 60 * 60;
@@ -1635,6 +1640,411 @@ export function normalizeDisputeMarket(raw = {}, statusHint = "") {
     url: slug ? `https://polymarket.com/event/${encodeURIComponent(slug)}` : "https://polymarket.com/",
     source: "polymarket"
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Polymarket Data API v2 Whale Leaderboard & Wallet Mirror            */
+/* ------------------------------------------------------------------ */
+
+const leaderboardCache = new Map();
+const walletMirrorCache = new Map();
+
+export function __resetLeaderboardCache() {
+  leaderboardCache.clear();
+  walletMirrorCache.clear();
+}
+
+function shortAddr(addr) {
+  const s = String(addr || "").trim();
+  if (s.length <= 12) return s;
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
+
+export function normalizeLeaderboardWhale(raw = {}, idx = 0, baseUrl = BASE_URL) {
+  const address = String(raw.user_id || raw.proxyWallet || raw.proxy_wallet || raw.address || "").trim().toLowerCase();
+  const rawName = String(raw.user_name || raw.userName || raw.name || "").trim();
+  const cleanName =
+    rawName && !rawName.toLowerCase().startsWith(address.slice(0, 14))
+      ? rawName
+      : shortAddr(address) || `Whale #${idx + 1}`;
+  const pnlUsd = round2(toNum(raw.pnl ?? raw.cashPnl ?? 0));
+  const volumeUsd = round2(toNum(raw.volume ?? raw.vol ?? 0));
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  return {
+    rank: Number(raw.rank || idx + 1),
+    address,
+    shortAddress: shortAddr(address),
+    name: cleanName,
+    rawName: rawName || cleanName,
+    pnlUsd,
+    volumeUsd,
+    xUsername: String(raw.x_username || raw.xUsername || "").trim(),
+    verified: Boolean(raw.verified),
+    profileImage: String(raw.profile_image || raw.profileImage || "").trim(),
+    mirrorUrl: address ? `${base}/?tab=copy&wallet=${encodeURIComponent(address)}` : `${base}/?tab=copy`,
+    tmaMirrorUrl: address ? `${base}/tma?tab=copy&wallet=${encodeURIComponent(address)}` : `${base}/tma?tab=copy`
+  };
+}
+
+export function normalizeWalletPosition(raw = {}) {
+  const tokenId = String(raw.token_id || raw.asset || raw.tokenId || "").trim();
+  const oppositeTokenId = String(raw.opposite_token_id || raw.oppositeTokenId || "").trim();
+  const slug = String(raw.slug || "").trim();
+  const eventSlug = String(raw.event_slug || raw.eventSlug || slug).trim();
+  const title = String(raw.title || raw.question || raw.market || "Polymarket Market").trim();
+  const outcome = String(raw.outcome || "Yes").trim();
+  const oppositeOutcome = String(
+    raw.opposite_outcome || raw.oppositeOutcome || (outcome.toLowerCase() === "yes" ? "No" : "Yes")
+  ).trim();
+  const size = round4(toNum(raw.current_size ?? raw.size ?? raw.total_size ?? 0));
+  const avgPrice = round4(toNum(raw.avg_price ?? raw.avgPrice ?? 0));
+  const curPrice = round4(toNum(raw.current_price ?? raw.curPrice ?? 0));
+  const currentValueUsd = round2(
+    raw.current_value !== undefined && raw.current_value !== null
+      ? toNum(raw.current_value)
+      : raw.currentValue !== undefined && raw.currentValue !== null
+        ? toNum(raw.currentValue)
+        : size * curPrice
+  );
+  const entryCostUsd = round2(
+    raw.entry_cost_usdc !== undefined && raw.entry_cost_usdc !== null
+      ? toNum(raw.entry_cost_usdc)
+      : raw.initialValue !== undefined && raw.initialValue !== null
+        ? toNum(raw.initialValue)
+        : size * avgPrice
+  );
+  const cashPnl = round2(
+    toNum(raw.unrealized_pnl ?? raw.cashPnl ?? raw.total_pnl ?? currentValueUsd - entryCostUsd)
+  );
+  const totalPnl = round2(toNum(raw.total_pnl ?? raw.cashPnl ?? cashPnl));
+  const percentPnl = round2(
+    raw.percent_pnl !== undefined && raw.percent_pnl !== null
+      ? toNum(raw.percent_pnl)
+      : raw.percentPnl !== undefined && raw.percentPnl !== null
+        ? toNum(raw.percentPnl)
+        : entryCostUsd > 0
+          ? (cashPnl / entryCostUsd) * 100
+          : 0
+  );
+  const status = String(raw.status || (raw.redeemable ? "REDEEMABLE" : "OPEN")).toUpperCase();
+  const redeemable = Boolean(raw.redeemable || status === "REDEEMABLE" || status === "REDEEMABLE_LOST");
+  const suggestedPrice =
+    curPrice > 0.001 && curPrice < 0.999
+      ? curPrice
+      : avgPrice > 0.001 && avgPrice < 0.999
+        ? avgPrice
+        : 0.5;
+  const outcomes = oppositeTokenId ? [outcome, oppositeOutcome] : [outcome];
+  const tokenIds = oppositeTokenId ? [tokenId, oppositeTokenId] : tokenId ? [tokenId] : [];
+  const conditionId = String(raw.condition_id || raw.conditionId || "").trim();
+
+  return {
+    title,
+    question: title,
+    slug: slug || eventSlug,
+    eventSlug,
+    eventTitle: String(raw.event_title || raw.eventTitle || "").trim(),
+    conditionId,
+    tokenId,
+    asset: tokenId,
+    outcome,
+    outcomeIndex: Number(raw.outcome_index ?? raw.outcomeIndex ?? 0),
+    oppositeOutcome,
+    oppositeTokenId,
+    size,
+    avgPrice,
+    curPrice,
+    currentValueUsd,
+    entryCostUsd,
+    cashPnl,
+    totalPnl,
+    percentPnl,
+    status,
+    redeemable,
+    negativeRisk: Boolean(raw.negative_risk ?? raw.negativeRisk ?? false),
+    endDate: raw.end_date || raw.endDate || null,
+    polymarketUrl: eventSlug
+      ? `https://polymarket.com/event/${encodeURIComponent(eventSlug)}`
+      : slug
+        ? `https://polymarket.com/event/${encodeURIComponent(slug)}`
+        : "https://polymarket.com/",
+    quickTrade: {
+      tokenId,
+      conditionId,
+      slug: slug || eventSlug,
+      outcome,
+      side: "BUY",
+      suggestedPrice,
+      outcomes,
+      tokenIds
+    }
+  };
+}
+
+export async function loadWhaleLeaderboard(
+  env = {},
+  { timePeriod = "week", limit = 15, sortBy = "PNL", fetchImpl = globalThis.fetch, useCache = true } = {}
+) {
+  const periodRaw = String(timePeriod || "week").trim().toLowerCase();
+  const period = ["day", "week", "month", "all"].includes(periodRaw) ? periodRaw : "week";
+  const sortRaw = String(sortBy || "PNL").trim().toUpperCase();
+  const sort = ["PNL", "VOLUME"].includes(sortRaw) ? sortRaw : "PNL";
+  const cap = intParam(limit, 15, 1, 25);
+  const cacheKey = `${period}:${sort}`;
+  const kvKey = `leaderboard:whales:${cacheKey}:v1`;
+  const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+  const nowMs = Date.now();
+
+  const cached = leaderboardCache.get(cacheKey);
+  if (useCache && cached && nowMs - cached.at < LEADERBOARD_CACHE_TTL_MS && cached.whales.length >= cap) {
+    return {
+      ok: true,
+      timePeriod: period,
+      sortBy: sort,
+      whales: cached.whales.slice(0, cap),
+      updatedAt: cached.updatedAt,
+      stale: false,
+      degraded: false,
+      source: "cache"
+    };
+  }
+
+  const fetchLimit = Math.max(cap, 15);
+  const url = `${LEADERBOARD_URL}?time_period=${encodeURIComponent(period)}&sort_by=${encodeURIComponent(sort)}&limit=${fetchLimit}`;
+  try {
+    const raw = await fetchJson(url, { fetchImpl, timeoutMs: 10000 });
+    const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+    const whales = rows
+      .map((row, idx) => normalizeLeaderboardWhale(row, idx, baseUrl))
+      .filter((w) => BASE_ADDRESS_RE.test(w.address));
+    const updatedAt = new Date(nowMs).toISOString();
+    if (whales.length > 0) {
+      leaderboardCache.set(cacheKey, { at: nowMs, whales, updatedAt });
+      if (isKvBound(env)) {
+        kvPut(env, kvKey, JSON.stringify({ whales, updatedAt }), {
+          expirationTtl: LEADERBOARD_KV_TTL_SECONDS
+        }).catch(() => {});
+      }
+    }
+    return {
+      ok: true,
+      timePeriod: period,
+      sortBy: sort,
+      whales: whales.slice(0, cap),
+      updatedAt,
+      stale: false,
+      degraded: false,
+      source: "polymarket_v2"
+    };
+  } catch (err) {
+    const reason = String(err?.message || err).slice(0, 160);
+    if (cached && cached.whales.length > 0) {
+      return {
+        ok: true,
+        timePeriod: period,
+        sortBy: sort,
+        whales: cached.whales.slice(0, cap),
+        updatedAt: cached.updatedAt,
+        stale: true,
+        degraded: true,
+        source: "memory_fallback",
+        warning: `Upstream leaderboard hiccup (${reason}); serving cached whales.`
+      };
+    }
+    if (isKvBound(env)) {
+      try {
+        const kvRaw = await kvGet(env, kvKey);
+        if (kvRaw) {
+          const parsed = JSON.parse(kvRaw);
+          if (Array.isArray(parsed?.whales) && parsed.whales.length > 0) {
+            leaderboardCache.set(cacheKey, {
+              at: nowMs - LEADERBOARD_CACHE_TTL_MS + 15_000,
+              whales: parsed.whales,
+              updatedAt: parsed.updatedAt || new Date(nowMs).toISOString()
+            });
+            return {
+              ok: true,
+              timePeriod: period,
+              sortBy: sort,
+              whales: parsed.whales.slice(0, cap),
+              updatedAt: parsed.updatedAt || new Date(nowMs).toISOString(),
+              stale: true,
+              degraded: true,
+              source: "kv_fallback",
+              warning: `Upstream leaderboard hiccup (${reason}); serving KV fallback whales.`
+            };
+          }
+        }
+      } catch {
+        /* ignore KV read errors */
+      }
+    }
+    return {
+      ok: true,
+      timePeriod: period,
+      sortBy: sort,
+      whales: [],
+      updatedAt: new Date(nowMs).toISOString(),
+      stale: true,
+      degraded: true,
+      source: "fallback_empty",
+      warning: `Polymarket leaderboard upstream temporarily unavailable (${reason}).`
+    };
+  }
+}
+
+export async function loadWalletMirror(
+  rawAddress,
+  env = {},
+  { limit = 20, sortBy = "CURRENT_VALUE", includeRedeemable = false, fetchImpl = globalThis.fetch, useCache = true } = {}
+) {
+  const address = String(rawAddress || "").trim();
+  if (!BASE_ADDRESS_RE.test(address)) {
+    const err = new Error("address must be a valid 0x-prefixed 40-hex-character EVM wallet address.");
+    err.status = 400;
+    err.code = "invalid_address";
+    throw err;
+  }
+  const normalizedAddr = address.toLowerCase();
+  const cap = intParam(limit, 20, 1, 50);
+  const sortKey = String(sortBy || "CURRENT_VALUE").trim().toUpperCase();
+  const apiSort = sortKey === "CASHPNL" || sortKey === "UNREALIZED_PNL"
+    ? "UNREALIZED_PNL"
+    : sortKey === "SIZE" || sortKey === "TOKENS"
+      ? "TOKENS"
+      : "CURRENT_VALUE";
+  const cacheKey = `${normalizedAddr}:${apiSort}:${includeRedeemable ? 1 : 0}`;
+  const nowMs = Date.now();
+
+  const cached = walletMirrorCache.get(cacheKey);
+  if (useCache && cached && nowMs - cached.at < WALLET_MIRROR_CACHE_TTL_MS && cached.positions.length >= 0) {
+    const sliced = cached.positions.slice(0, cap);
+    return {
+      ...cached.meta,
+      count: sliced.length,
+      positions: sliced,
+      cached: true
+    };
+  }
+
+  const fetchLimit = Math.min(50, Math.max(cap * 2, 25));
+  const url = `${POSITIONS_URL}?user=${encodeURIComponent(normalizedAddr)}&status=OPEN&sort_by=${encodeURIComponent(apiSort)}&sort_direction=DESC&limit=${fetchLimit}`;
+  const raw = await fetchJson(url, { fetchImpl, timeoutMs: 10000 });
+  const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+  const firstNamed = rows.find((r) => r && (r.name || r.user_name));
+  const walletName = String(firstNamed?.name || firstNamed?.user_name || "").trim() || shortAddr(normalizedAddr);
+
+  const allNormalized = rows
+    .map((row) => normalizeWalletPosition(row))
+    .filter((p) => p.size > 0);
+
+  const openOnly = allNormalized.filter((p) => p.status === "OPEN" && !p.redeemable);
+  const chosen = includeRedeemable ? allNormalized : openOnly;
+
+  if (sortKey === "CASHPNL" || sortKey === "UNREALIZED_PNL") {
+    chosen.sort((a, b) => b.cashPnl - a.cashPnl);
+  } else if (sortKey === "PERCENTPNL") {
+    chosen.sort((a, b) => b.percentPnl - a.percentPnl);
+  } else if (sortKey === "SIZE" || sortKey === "TOKENS") {
+    chosen.sort((a, b) => b.size - a.size);
+  } else {
+    chosen.sort((a, b) => b.currentValueUsd - a.currentValueUsd || b.cashPnl - a.cashPnl);
+  }
+
+  const totalValueUsd = round2(chosen.reduce((acc, p) => acc + p.currentValueUsd, 0));
+  const totalCostUsd = round2(chosen.reduce((acc, p) => acc + p.entryCostUsd, 0));
+  const totalUnrealizedPnlUsd = round2(chosen.reduce((acc, p) => acc + p.cashPnl, 0));
+  const updatedAt = new Date(nowMs).toISOString();
+
+  const meta = {
+    ok: true,
+    address: normalizedAddr,
+    shortAddress: shortAddr(normalizedAddr),
+    name: walletName,
+    sortBy: sortKey,
+    summary: {
+      openPositions: openOnly.length,
+      totalFetched: allNormalized.length,
+      redeemableFiltered: Math.max(0, allNormalized.length - openOnly.length),
+      totalValueUsd,
+      totalCostUsd,
+      totalUnrealizedPnlUsd
+    },
+    updatedAt
+  };
+
+  if (walletMirrorCache.size > 200) walletMirrorCache.clear();
+  walletMirrorCache.set(cacheKey, { at: nowMs, positions: chosen, meta });
+
+  const sliced = chosen.slice(0, cap);
+  return {
+    ...meta,
+    count: sliced.length,
+    positions: sliced,
+    cached: false
+  };
+}
+
+async function handleWhaleLeaderboard(request, env) {
+  const url = new URL(request.url);
+  const timePeriod = url.searchParams.get("timePeriod") || url.searchParams.get("period") || "week";
+  const sortBy = url.searchParams.get("sortBy") || url.searchParams.get("sort_by") || "PNL";
+  const limit = intParam(url.searchParams.get("limit"), 15, 1, 25);
+  const data = await loadWhaleLeaderboard(env, { timePeriod, limit, sortBy });
+  return jsonResponse(
+    {
+      ok: true,
+      version: VERSION,
+      timePeriod: data.timePeriod,
+      sortBy: data.sortBy,
+      count: data.whales.length,
+      whales: data.whales,
+      updatedAt: data.updatedAt,
+      stale: data.stale,
+      degraded: data.degraded,
+      ...(data.warning ? { warning: data.warning } : {}),
+      builder: getBuilderConfig(env)
+    },
+    200,
+    { "cache-control": data.degraded ? "no-store" : "public, max-age=60" }
+  );
+}
+
+async function handleWalletMirror(request, env) {
+  const url = new URL(request.url);
+  const address = (url.searchParams.get("address") || url.searchParams.get("wallet") || "").trim();
+  if (!BASE_ADDRESS_RE.test(address)) {
+    return errorResponse(
+      400,
+      "invalid_address",
+      "Provide a valid Polygon/Polymarket 0x wallet address via ?address=0x..."
+    );
+  }
+  const limit = intParam(url.searchParams.get("limit"), 20, 1, 50);
+  const sortBy = url.searchParams.get("sortBy") || url.searchParams.get("sort_by") || "CURRENT_VALUE";
+  const includeRedeemable =
+    url.searchParams.get("includeRedeemable") === "1" || url.searchParams.get("includeRedeemable") === "true";
+  try {
+    const mirror = await loadWalletMirror(address, env, { limit, sortBy, includeRedeemable });
+    return jsonResponse(
+      {
+        ...mirror,
+        version: VERSION,
+        builder: getBuilderConfig(env)
+      },
+      200,
+      { "cache-control": "public, max-age=20" }
+    );
+  } catch (err) {
+    if (err?.status && err?.code) {
+      return errorResponse(err.status, err.code, err.message);
+    }
+    return errorResponse(
+      503,
+      "mirror_upstream_unavailable",
+      `Polymarket positions API temporarily unavailable: ${String(err?.message || err).slice(0, 140)}`
+    );
+  }
 }
 
 let oracleWatchCache = { at: 0, data: null, promise: null };
@@ -4486,6 +4896,77 @@ const MCP_TOOLS = [
       required: ["price"],
       additionalProperties: false
     }
+  },
+  {
+    name: "sharp_top_whales",
+    description:
+      "Returns the top profitable Polymarket whales from Data API v2 leaderboard (weekly, daily, monthly, or all-time) with PnL, volume, wallet address, and 1-click Copy Whale mirror URLs.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        time_period: {
+          type: "string",
+          enum: ["day", "week", "month", "all"],
+          default: "week",
+          description: "Leaderboard time window."
+        },
+        sort_by: {
+          type: "string",
+          enum: ["PNL", "VOLUME"],
+          default: "PNL",
+          description: "Sort whales by PNL or VOLUME."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 25,
+          default: 15,
+          description: "Number of top whales to return (1-25)."
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "sharp_mirror_wallet",
+    description:
+      "Inspects any Polymarket 0x wallet's live open positions (market title, slug, outcome, tokenId, size, avgPrice, curPrice, cashPnl, percentPnl, endDate) plus ready-to-use CLOB V2 Quick Trade mirror parameters.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        address: {
+          type: "string",
+          description: "Polygon/Polymarket wallet address (0x followed by 40 hex chars)."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          default: 20,
+          description: "Maximum open positions to return (1-50)."
+        },
+        sort_by: {
+          type: "string",
+          enum: ["CURRENT_VALUE", "CASHPNL", "PERCENTPNL", "SIZE"],
+          default: "CURRENT_VALUE",
+          description: "Position sort order."
+        }
+      },
+      required: ["address"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -4557,7 +5038,7 @@ async function mcpHandle(message, request, env) {
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: SERVICE, version: VERSION },
       instructions:
-        "Sharp exposes Polymarket whale prints (sharp_scan_whales), multi-wallet clusters (sharp_scan_clusters), UMA OracleWatch disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 order payloads with Sharp builderCode (sharp_build_clob_v2_order). Legacy get_sharp_signals, get_uma_disputes, and get_pro_signals remain supported."
+        "Sharp exposes Polymarket whale prints (sharp_scan_whales), multi-wallet clusters (sharp_scan_clusters), top weekly whales leaderboard (sharp_top_whales), live wallet position mirroring (sharp_mirror_wallet), UMA OracleWatch disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 order payloads with Sharp builderCode (sharp_build_clob_v2_order). Legacy get_sharp_signals, get_uma_disputes, and get_pro_signals remain supported."
     });
   }
   if (method === "ping") return mcpOk(id, {});
@@ -4574,10 +5055,61 @@ async function mcpHandle(message, request, env) {
       "sharp_scan_clusters",
       "sharp_scan_uma_disputes",
       "sharp_orderbook_sizing",
-      "sharp_build_clob_v2_order"
+      "sharp_build_clob_v2_order",
+      "sharp_top_whales",
+      "sharp_mirror_wallet"
     ];
     if (!allowedTools.includes(name)) {
       return mcpErr(id, -32602, `Unknown tool: ${String(name)}`);
+    }
+
+    if (name === "sharp_top_whales") {
+      const timePeriod = String(args.time_period || "week").toLowerCase();
+      if (!["day", "week", "month", "all"].includes(timePeriod)) {
+        return mcpErr(id, -32602, "time_period must be one of: day, week, month, all.");
+      }
+      const sortBy = String(args.sort_by || "PNL").toUpperCase();
+      if (!["PNL", "VOLUME"].includes(sortBy)) {
+        return mcpErr(id, -32602, "sort_by must be PNL or VOLUME.");
+      }
+      const limit = intParam(args.limit, 15, 1, 25);
+      const lb = await loadWhaleLeaderboard(env, { timePeriod, limit, sortBy });
+      return mcpOk(
+        id,
+        mcpToolResult({
+          tier: "free",
+          timePeriod: lb.timePeriod,
+          sortBy: lb.sortBy,
+          count: lb.whales.length,
+          whales: lb.whales,
+          stale: lb.stale,
+          degraded: lb.degraded,
+          ...(lb.warning ? { warning: lb.warning } : {}),
+          builder: getBuilderConfig(env)
+        })
+      );
+    }
+
+    if (name === "sharp_mirror_wallet") {
+      const address = String(args.address || "").trim();
+      if (!BASE_ADDRESS_RE.test(address)) {
+        return mcpErr(id, -32602, "address must be a valid 0x-prefixed 40-hex-character EVM wallet address.");
+      }
+      const limit = intParam(args.limit, 20, 1, 50);
+      const sortBy = String(args.sort_by || "CURRENT_VALUE").toUpperCase();
+      try {
+        const mirror = await loadWalletMirror(address, env, { limit, sortBy });
+        return mcpOk(
+          id,
+          mcpToolResult({
+            tier: "free",
+            ...mirror,
+            builder: getBuilderConfig(env)
+          })
+        );
+      } catch (err) {
+        return mcpErr(id, -32603, `Failed to load wallet positions: ${String(err?.message || err).slice(0, 140)}`);
+      }
     }
 
     if (name === "get_uma_disputes" || name === "sharp_scan_uma_disputes") {
@@ -5214,13 +5746,15 @@ const LLMS_TXT = [
   `- GET ${BASE_URL}/api/signals — free top-8 headline feed (wallets masked)`,
   `- GET ${BASE_URL}/api/pro/signals — Pro feed, up to 50 signals, full wallets, filters, CSV`,
   `- GET ${BASE_URL}/api/disputes — OracleWatch UMA disputes/proposals; free top 8 + full summary, Pro up to 50 with ?status=all|disputed|proposed&min_volume=&min_spread=&format=csv`,
+  `- GET ${BASE_URL}/api/leaderboard/whales — Top 15 weekly profitable Polymarket whales (Data API v2 leaderboard)`,
+  `- GET ${BASE_URL}/api/wallet/mirror?address=0x... — Live open Polymarket positions for any 0x wallet with 1-click CLOB V2 mirror params`,
   `- GET ${BASE_URL}/.well-known/x402 — x402 v2+v1 discovery for pay-per-call agent access`,
   `- GET ${BASE_URL}/api/x402/whales — x402 pay-per-call full Pro whale clusters + UMA OracleWatch disputes dataset ($0.01 USDC on Base or Solana)`,
   `- GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro real-time Discord Webhook & Telegram push alerts (*/2 * * * * cron)`,
   `- POST ${BASE_URL}/api/pro/alerts/test — send a live formatted test alert to registered destination`,
   `- POST ${BASE_URL}/api/checkout — create a stateless HMAC-signed checkout intent with an exact 6-decimal USDC amount (0 KV writes)`,
   `- POST ${BASE_URL}/api/activate — verify the exact bound Base or Solana USDC transfer using checkoutToken + txHash and return a signed key`,
-  `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (get_sharp_signals, get_uma_disputes, get_pro_signals)`,
+  `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (10 tools: get_sharp_signals, get_uma_disputes, get_pro_signals, sharp_scan_whales, sharp_scan_clusters, sharp_scan_uma_disputes, sharp_orderbook_sizing, sharp_build_clob_v2_order, sharp_top_whales, sharp_mirror_wallet)`,
   `- GET ${BASE_URL}/openapi.json — OpenAPI 3.1`,
   "",
   "## OracleWatch metrics",
@@ -6001,8 +6535,8 @@ async function callTelegramApi(botToken, method, payload) {
   }
 }
 
-function tgOpenButton(label, baseUrl, isPrivate) {
-  const tmaUrl = `${baseUrl}/tma`;
+function tgOpenButton(label, baseUrl, isPrivate, suffix = "") {
+  const tmaUrl = `${baseUrl}/tma${suffix}`;
   return isPrivate
     ? { text: label, web_app: { url: tmaUrl } }
     : { text: label, url: tmaUrl };
@@ -6015,6 +6549,10 @@ function tgStartKeyboard(baseUrl, isPrivate) {
       [
         { text: "🐋 Live Whales", callback_data: "whales" },
         { text: "⚖️ UMA Disputes", callback_data: "uma" }
+      ],
+      [
+        { text: "🏆 Top Whales", callback_data: "top" },
+        { text: "🎯 Clusters", callback_data: "clusters" }
       ],
       [{ text: "➕ Add to Group", url: `https://t.me/${TG_BOT_USERNAME}?startgroup=true` }]
     ]
@@ -6030,6 +6568,8 @@ function tgStartText(env) {
     "",
     "<b>Commands</b>",
     "• /whales — Top 5 live whale prints",
+    "• /top — Top weekly profitable Polymarket whales",
+    "• /mirror <code>0x...</code> — Inspect &amp; mirror any wallet's live open positions",
     "• /clusters — Top 3 multi-wallet convergence signals",
     "• /uma — Active UMA Optimistic Oracle disputes",
     "• /help — Show commands &amp; Quick Trade launcher",
@@ -6096,7 +6636,113 @@ function formatTgUmaHtml(watch) {
   return lines.join("\n");
 }
 
-async function buildTgView(action, env, baseUrl, isPrivate) {
+function formatTgTopWhalesHtml(lb) {
+  const list = (lb?.whales || []).slice(0, 10);
+  if (!list.length) {
+    return "🏆 <b>Top Weekly Polymarket Whales</b>\n\nLeaderboard is temporarily unavailable. Tap Refresh in a moment.";
+  }
+  const lines = ["🏆 <b>Top Weekly Profitable Polymarket Whales</b>", ""];
+  list.forEach((w, i) => {
+    const name = escapeHtml(truncateText(w.name || w.shortAddress || "Whale", 28));
+    const pnl = `${w.pnlUsd >= 0 ? "+" : "-"}${formatUsd(Math.abs(w.pnlUsd))}`;
+    const vol = formatUsd(w.volumeUsd);
+    lines.push(
+      `${w.rank || i + 1}. <b>${name}</b> · <b>${pnl}</b> PnL · Vol ${vol}\n   <code>${escapeHtml(w.address)}</code>`
+    );
+  });
+  lines.push("", "<i>Tap a whale below or run /mirror 0x... to inspect live open positions.</i>");
+  return lines.join("\n");
+}
+
+function formatTgMirrorHtml(mirror) {
+  const titleName = escapeHtml(truncateText(mirror?.name || mirror?.shortAddress || "Wallet", 32));
+  const addr = escapeHtml(mirror?.address || "");
+  const pos = (mirror?.positions || []).slice(0, 5);
+  if (!pos.length) {
+    return [
+      `🪞 <b>Wallet Mirror · ${titleName}</b>`,
+      `<code>${addr}</code>`,
+      "",
+      "No active open Polymarket positions right now. Tap below to inspect on Sharp or pick another whale from /top."
+    ].join("\n");
+  }
+  const totalVal = formatUsd(Number(mirror?.summary?.totalValueUsd || 0));
+  const totalPnl = Number(mirror?.summary?.totalUnrealizedPnlUsd || 0);
+  const pnlSign = totalPnl >= 0 ? "+" : "-";
+  const lines = [
+    `🪞 <b>Wallet Mirror · ${titleName}</b>`,
+    `<code>${addr}</code>`,
+    `Open Value: <b>${totalVal}</b> · Unrealized PnL: <b>${pnlSign}${formatUsd(Math.abs(totalPnl))}</b>`,
+    ""
+  ];
+  pos.forEach((p, i) => {
+    const q = escapeHtml(truncateText(p.title || "Polymarket market", 72));
+    const out = escapeHtml(String(p.outcome || "Yes"));
+    const px = Number(p.curPrice || 0).toFixed(3);
+    const avg = Number(p.avgPrice || 0).toFixed(3);
+    const pSign = Number(p.cashPnl || 0) >= 0 ? "+" : "-";
+    lines.push(
+      `${i + 1}. <b>${q}</b>\n   <b>${out}</b> · Val <b>${formatUsd(p.currentValueUsd)}</b> · Avg <code>${avg}</code> → Now <code>${px}</code> · PnL <b>${pSign}${formatUsd(Math.abs(p.cashPnl))}</b>`
+    );
+  });
+  return lines.join("\n");
+}
+
+async function buildTgView(action, env, baseUrl, isPrivate, arg = "") {
+  if (action === "top") {
+    const lb = await loadWhaleLeaderboard(env, { timePeriod: "week", limit: 10, sortBy: "PNL" });
+    const top3Btns = (lb.whales || []).slice(0, 3).map((w) => ({
+      text: `🪞 #${w.rank} ${truncateText(w.name || w.shortAddress, 14)}`,
+      callback_data: `mirror:${w.address}`
+    }));
+    const keyboard = [
+      [
+        tgOpenButton("⚡ Mirror on Sharp", baseUrl, isPrivate, "?tab=copy"),
+        { text: "🔄 Refresh", callback_data: "top" }
+      ]
+    ];
+    if (top3Btns.length) keyboard.push(top3Btns);
+    keyboard.push([{ text: "🐋 Live Whales", callback_data: "whales" }]);
+    return {
+      text: formatTgTopWhalesHtml(lb),
+      reply_markup: { inline_keyboard: keyboard }
+    };
+  }
+  if (action === "mirror") {
+    const addr = String(arg || "").trim();
+    if (!BASE_ADDRESS_RE.test(addr)) {
+      return {
+        text: [
+          "🪞 <b>Mirror Any Polymarket Whale Wallet</b>",
+          "",
+          "Usage: <code>/mirror 0xYourTargetWhaleAddress</code>",
+          "",
+          "Or tap <b>🏆 Top Whales</b> to browse this week's top profitable wallets."
+        ].join("\n"),
+        reply_markup: {
+          inline_keyboard: [
+            [
+              tgOpenButton("⚡ Mirror on Sharp", baseUrl, isPrivate, "?tab=copy"),
+              { text: "🏆 Top Whales", callback_data: "top" }
+            ]
+          ]
+        }
+      };
+    }
+    const mirror = await loadWalletMirror(addr, env, { limit: 5, sortBy: "CURRENT_VALUE" });
+    return {
+      text: formatTgMirrorHtml(mirror),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            tgOpenButton("⚡ Mirror on Sharp", baseUrl, isPrivate, `?tab=copy&wallet=${encodeURIComponent(mirror.address)}`),
+            { text: "🔄 Refresh", callback_data: `mirror:${mirror.address}` }
+          ],
+          [{ text: "🏆 Top Whales", callback_data: "top" }]
+        ]
+      }
+    };
+  }
   if (action === "whales") {
     const snapshot = await getSnapshot(env);
     return {
@@ -6241,13 +6887,21 @@ async function handleTgWebhook(request, env) {
 
     if (update.callback_query) {
       const cb = update.callback_query;
-      const data = String(cb.data || "").trim().toLowerCase();
-      const action = ["whales", "clusters", "uma"].includes(data) ? data : "start";
+      const rawData = String(cb.data || "").trim();
+      const data = rawData.toLowerCase();
+      let action = "start";
+      let arg = "";
+      if (data.startsWith("mirror:")) {
+        action = "mirror";
+        arg = rawData.slice(7).trim();
+      } else if (["whales", "clusters", "uma", "top"].includes(data)) {
+        action = data;
+      }
       const chat = cb.message?.chat;
       const isPrivate = !chat?.type || chat.type === "private";
       await callTelegramApi(botToken, "answerCallbackQuery", { callback_query_id: cb.id });
       if (chat?.id) {
-        const view = await buildTgView(action, env, baseUrl, isPrivate);
+        const view = await buildTgView(action, env, baseUrl, isPrivate, arg);
         let edited = { ok: false };
         if (cb.message?.message_id) {
           edited = await callTelegramApi(botToken, "editMessageText", {
@@ -6275,18 +6929,25 @@ async function handleTgWebhook(request, env) {
     const msg = update.message;
     if (msg && msg.chat?.id) {
       const rawText = String(msg.text || "").trim();
-      const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s|$)/);
+      const cmdMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s+(.*))?$/);
       const cmd = cmdMatch ? cmdMatch[1].toLowerCase() : "";
+      const cmdArg = cmdMatch && cmdMatch[2] ? cmdMatch[2].trim() : "";
       const isPrivate = !msg.chat?.type || msg.chat.type === "private";
       let action = null;
+      let arg = "";
       if (cmd === "start" || cmd === "help") action = "start";
       else if (cmd === "whales") action = "whales";
       else if (cmd === "clusters") action = "clusters";
       else if (cmd === "uma") action = "uma";
+      else if (cmd === "top" || cmd === "leaderboard") action = "top";
+      else if (cmd === "mirror") {
+        action = "mirror";
+        arg = cmdArg.split(/\s+/)[0] || "";
+      }
       else if (isPrivate && rawText) action = "start";
 
       if (action) {
-        const view = await buildTgView(action, env, baseUrl, isPrivate);
+        const view = await buildTgView(action, env, baseUrl, isPrivate, arg);
         await callTelegramApi(botToken, "sendMessage", {
           chat_id: msg.chat.id,
           text: view.text,
@@ -6340,6 +7001,8 @@ export async function fetch(request, env = {}, ctx = {}) {
           freeSignals: "/api/signals",
           proSignals: "/api/pro/signals",
           disputes: "/api/disputes",
+          whaleLeaderboard: "/api/leaderboard/whales",
+          walletMirror: "/api/wallet/mirror",
           builderConfig: "/api/builder/config",
           builderSign: "POST /api/builder/sign",
           tradeContext: "/api/trade/context",
@@ -6420,6 +7083,20 @@ export async function fetch(request, env = {}, ctx = {}) {
         return errorResponse(405, "method_not_allowed", "Use GET for UMA disputes.");
       }
       return await handleDisputes(request, env);
+    }
+
+    if (path === "/api/leaderboard/whales") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for the whale leaderboard.");
+      }
+      return await handleWhaleLeaderboard(request, env);
+    }
+
+    if (path === "/api/wallet/mirror") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for wallet position mirroring.");
+      }
+      return await handleWalletMirror(request, env);
     }
 
     if (path === "/api/builder/config") {
@@ -6578,7 +7255,7 @@ export async function fetch(request, env = {}, ctx = {}) {
         name: "Sharp Radar",
         description: "Live Polymarket whale clusters, sharp-money convergence alerts, and UMA Optimistic Oracle dispute tracker with keyless Streamable HTTP MCP and x402 USDC access.",
         url: "https://sharp.monis.dpdns.org",
-        version: "2.1.1",
+        version: VERSION,
         provider: { organization: "Moni", url: "https://monis.dpdns.org" },
         documentationUrl: "https://sharp.monis.dpdns.org/llms.txt",
         capabilities: { streaming: false, pushNotifications: false, x402: true, mcp: true },

@@ -542,6 +542,71 @@
       .qt-grid{grid-template-columns:1fr}
       .qt-book{grid-template-columns:repeat(2,1fr)}
     }
+    /* Copy Whales (Leaderboard & Wallet Mirror) */
+    .copy-search{
+      display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;
+    }
+    .copy-search input{
+      flex:1 1 240px;padding:10px 12px;border-radius:10px;
+      border:1px solid var(--line);background:#0a0b0d;color:var(--text);
+      font-family:var(--mono);font-size:12px;
+    }
+    .copy-search input:focus{outline:none;border-color:var(--acid)}
+    .whale-grid{
+      display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));
+      gap:9px;margin-bottom:18px;
+    }
+    .whale-card{
+      text-align:left;padding:11px 12px;border-radius:11px;
+      border:1px solid var(--line);background:#0c0e11;color:var(--text);
+      cursor:pointer;transition:border-color .15s,background .15s,transform .15s;
+      display:flex;flex-direction:column;gap:5px;min-width:0;
+    }
+    .whale-card:hover{border-color:rgba(200,255,77,.5);background:#101317;transform:translateY(-1px)}
+    .whale-card.active{border-color:var(--acid);background:rgba(200,255,77,.07)}
+    .whale-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-family:var(--mono);font-size:10px}
+    .whale-rank{color:var(--acid);font-weight:700}
+    .whale-addr{color:var(--muted-2);font-size:9px}
+    .whale-name{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .whale-stats{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:11px;margin-top:2px}
+    .whale-pnl{color:var(--acid);font-weight:700}
+    .whale-vol{color:var(--muted);font-size:10px}
+    .mirror-head{
+      display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+      padding:12px 14px;border:1px solid var(--line);border-radius:11px;background:#0a0b0d;margin-bottom:12px;
+    }
+    .mirror-head h3{margin:0;font-family:var(--serif);font-size:19px;font-weight:400}
+    .mirror-head code{font-family:var(--mono);font-size:10px;color:var(--muted);word-break:break-all}
+    .mirror-kpis{display:flex;gap:14px;flex-wrap:wrap;font-family:var(--mono);font-size:11px}
+    .mirror-kpis span{display:block;font-size:8px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted-2)}
+    .mirror-kpis b{color:var(--text)}
+    .pos-card{
+      padding:13px 14px;border:1px solid var(--line);border-radius:12px;background:#0c0e11;
+      display:flex;flex-direction:column;gap:10px;
+    }
+    .pos-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .pos-title{margin:0;font-family:var(--serif);font-size:18px;font-weight:400;line-height:1.3;flex:1 1 220px}
+    .pos-title a{color:inherit;text-decoration:none}
+    .pos-title a:hover{color:var(--acid)}
+    .pos-outcome{
+      display:inline-flex;align-items:center;padding:3px 8px;border-radius:5px;
+      border:1px solid rgba(200,255,77,.35);background:rgba(200,255,77,.09);color:var(--acid);
+      font-family:var(--mono);font-size:10px;font-weight:700;text-transform:uppercase;
+    }
+    .pos-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+    .pos-metrics div{padding:7px 8px;border:1px solid var(--line-soft);border-radius:8px;background:#090a0c;min-width:0}
+    .pos-metrics span{display:block;font-family:var(--mono);font-size:7px;letter-spacing:.11em;text-transform:uppercase;color:var(--muted-2)}
+    .pos-metrics b{display:block;margin-top:2px;font-family:var(--mono);font-size:11px;font-weight:600;color:#dedad0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .pos-pnl.pos{color:var(--acid)}
+    .pos-pnl.neg{color:var(--red)}
+    .pos-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-family:var(--mono);font-size:10px;color:var(--muted)}
+    @media (max-width:680px){
+      .pos-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+      .whale-grid{grid-template-columns:1fr 1fr}
+    }
+    @media (max-width:440px){
+      .whale-grid{grid-template-columns:1fr}
+    }
   </style>
 </head>
 <body>
@@ -592,6 +657,7 @@
         <div class="feed-switcher" role="tablist" aria-label="Sharp feed source">
           <button type="button" class="feed-tab active" id="tab-whale" data-feed-tab="whale" role="tab" aria-selected="true" aria-controls="panel-whale">Whale Radar</button>
           <button type="button" class="feed-tab" id="tab-uma" data-feed-tab="uma" role="tab" aria-selected="false" aria-controls="panel-uma">OracleWatch (UMA) <span class="feed-badge" id="uma-badge" hidden>0</span></button>
+          <button type="button" class="feed-tab" id="tab-copy" data-feed-tab="copy" role="tab" aria-selected="false" aria-controls="panel-copy">Copy Whales <span class="feed-badge" id="copy-badge" hidden>15</span></button>
         </div>
 
         <div id="panel-whale" role="tabpanel" aria-labelledby="tab-whale">
@@ -659,6 +725,38 @@
           <div class="uma-upsell" id="uma-upsell">
             <span>Unlock all 50 UMA disputes, CSV export &amp; instant Discord/Telegram dispute alerts with Pro.</span>
             <button class="btn primary" type="button" data-action="open-pro">Unlock Pro — from $5</button>
+          </div>
+        </div>
+
+        <div id="panel-copy" role="tabpanel" aria-labelledby="tab-copy" hidden>
+          <div class="feed-head">
+            <div>
+              <h2 id="copy-title">Copy Whales</h2>
+              <p id="copy-sub">Top weekly Polymarket whales · 1-click non-custodial CLOB V2 mirror</p>
+            </div>
+            <div class="feed-controls">
+              <span class="status" id="copy-status">Ready</span>
+              <button class="icon-btn" data-action="refresh-copy" title="Refresh top whales" aria-label="Refresh top whales">↻</button>
+            </div>
+          </div>
+
+          <form class="copy-search" id="copy-wallet-form">
+            <input id="copy-wallet-input" type="text" placeholder="Paste any 0x Polymarket wallet address to inspect live positions…" autocomplete="off" spellcheck="false">
+            <button class="btn primary" type="submit">Inspect Wallet</button>
+          </form>
+
+          <div class="whale-grid" id="whale-grid" aria-live="polite">
+            <div class="empty">
+              <strong>Loading weekly whale leaderboard…</strong>
+              <p>Fetching the top profitable Polymarket wallets from Data API v2.</p>
+            </div>
+          </div>
+
+          <div id="mirror-wrap" aria-live="polite">
+            <div class="empty">
+              <strong>Select a whale above or paste any 0x wallet.</strong>
+              <p>Click any position's ⚡ Mirror Trade button to sign a non-custodial CLOB V2 order directly from your wallet.</p>
+            </div>
           </div>
         </div>
       </section>
@@ -1024,6 +1122,11 @@
         feedTab: "whale",
         disputes: null,
         disputesLoading: false,
+        leaderboard: null,
+        leaderboardLoading: false,
+        selectedWallet: "",
+        mirrorData: null,
+        mirrorLoading: false,
         filters: { minUsd: "", minScore: "", query: "" }
       };
 
@@ -1254,7 +1357,7 @@
       }
 
       function setFeedTab(tab) {
-        state.feedTab = tab === "uma" ? "uma" : "whale";
+        state.feedTab = tab === "uma" ? "uma" : tab === "copy" ? "copy" : "whale";
         $$(".feed-tab").forEach((button) => {
           const active = button.dataset.feedTab === state.feedTab;
           button.classList.toggle("active", active);
@@ -1262,7 +1365,210 @@
         });
         $("#panel-whale").hidden = state.feedTab !== "whale";
         $("#panel-uma").hidden = state.feedTab !== "uma";
+        $("#panel-copy").hidden = state.feedTab !== "copy";
         if (state.feedTab === "uma") loadDisputes();
+        if (state.feedTab === "copy") {
+          if (!state.leaderboard) loadWhaleLeaderboardUI();
+        }
+      }
+
+      function signedUsd(value) {
+        const n = Number(value || 0);
+        const abs = Math.abs(n);
+        const fmt = abs >= 1e6 ? "$" + (abs / 1e6).toFixed(2) + "M" : abs >= 1e3 ? "$" + (abs / 1e3).toFixed(1) + "K" : "$" + abs.toFixed(2);
+        return (n >= 0 ? "+" : "-") + fmt;
+      }
+
+      function renderWhaleLeaderboard(data) {
+        state.leaderboard = data;
+        const whales = Array.isArray(data?.whales) ? data.whales : [];
+        const badge = $("#copy-badge");
+        if (badge) {
+          badge.textContent = String(whales.length);
+          badge.hidden = whales.length === 0;
+        }
+        $("#copy-status").textContent = data?.degraded
+          ? "Cached · upstream hiccup"
+          : whales.length + " weekly whales";
+        const grid = $("#whale-grid");
+        if (!whales.length) {
+          grid.innerHTML =
+            '<div class="empty"><strong>Leaderboard temporarily unavailable.</strong><p>Paste any 0x Polymarket wallet above to mirror directly, or tap refresh.</p></div>';
+          return;
+        }
+        grid.innerHTML = whales
+          .map((w) => {
+            const isActive = state.selectedWallet && state.selectedWallet.toLowerCase() === String(w.address || "").toLowerCase();
+            return (
+              '<button type="button" class="whale-card' + (isActive ? " active" : "") + '" data-action="select-whale" data-wallet="' + esc(w.address) + '" data-whale-name="' + esc(w.name || w.shortAddress) + '">' +
+              '<div class="whale-top"><span class="whale-rank">#' + esc(w.rank) + '</span><span class="whale-addr">' + esc(w.shortAddress) + '</span></div>' +
+              '<div class="whale-name">' + esc(w.name || w.shortAddress) + '</div>' +
+              '<div class="whale-stats"><span class="whale-pnl">' + esc(signedUsd(w.pnlUsd)) + '</span><span class="whale-vol">Vol ' + esc(usd(w.volumeUsd)) + '</span></div>' +
+              '</button>'
+            );
+          })
+          .join("");
+      }
+
+      async function loadWhaleLeaderboardUI(autoSelectFirst = false) {
+        if (state.leaderboardLoading) return;
+        state.leaderboardLoading = true;
+        $("#copy-status").textContent = "Loading top whales…";
+        try {
+          const data = await api("/api/leaderboard/whales?limit=15&period=week");
+          renderWhaleLeaderboard(data);
+          if (autoSelectFirst && !state.selectedWallet && data?.whales?.length) {
+            loadWalletMirrorUI(data.whales[0].address, data.whales[0].name);
+          }
+        } catch (err) {
+          $("#copy-status").textContent = "Leaderboard unavailable";
+          $("#whale-grid").innerHTML =
+            '<div class="empty"><strong>Could not load leaderboard.</strong><p>' + esc(err?.message || "Try again in a moment.") + "</p></div>";
+        } finally {
+          state.leaderboardLoading = false;
+        }
+      }
+
+      function renderWalletMirror(data, fallbackName = "") {
+        state.mirrorData = data;
+        const wrap = $("#mirror-wrap");
+        const positions = Array.isArray(data?.positions) ? data.positions : [];
+        const sum = data?.summary || {};
+        const displayName = (data?.name && data.name !== data.shortAddress ? data.name : fallbackName) || data?.shortAddress || "Wallet";
+        const pnlVal = Number(sum.totalUnrealizedPnlUsd || 0);
+        const headHtml =
+          '<div class="mirror-head">' +
+          '<div><h3>' + esc(displayName) + '</h3><code>' + esc(data?.address || "") + '</code></div>' +
+          '<div class="mirror-kpis">' +
+          '<div><span>Open Positions</span><b>' + esc(positions.length) + '</b></div>' +
+          '<div><span>Open Value</span><b>' + esc(usd(sum.totalValueUsd || 0)) + '</b></div>' +
+          '<div><span>Unrealized PnL</span><b class="pos-pnl ' + (pnlVal >= 0 ? "pos" : "neg") + '">' + esc(signedUsd(pnlVal)) + '</b></div>' +
+          '</div></div>';
+
+        if (!positions.length) {
+          wrap.innerHTML =
+            headHtml +
+            '<div class="empty"><strong>No active open positions right now.</strong><p>This wallet has no currently open Polymarket bets (closed/redeemable markets are filtered out). Pick another whale above or paste a different 0x address.</p></div>';
+          return;
+        }
+
+        const cardsHtml = positions
+          .map((p, idx) => {
+            const cashPnl = Number(p.cashPnl || 0);
+            const pctPnl = Number(p.percentPnl || 0);
+            const pnlClass = cashPnl >= 0 ? "pos" : "neg";
+            const endStr = p.endDate ? String(p.endDate).slice(0, 10) : "—";
+            return (
+              '<article class="pos-card">' +
+              '<div class="pos-head">' +
+              '<h4 class="pos-title"><a href="' + esc(p.polymarketUrl || "https://polymarket.com/") + '" target="_blank" rel="noopener noreferrer">' + esc(p.title || "Polymarket Market") + '</a></h4>' +
+              '<span class="pos-outcome">' + esc(p.outcome || "Yes") + '</span>' +
+              '</div>' +
+              '<div class="pos-metrics">' +
+              '<div><span>Size</span><b>' + esc(Number(p.size || 0).toLocaleString("en-US", { maximumFractionDigits: 1 })) + ' sh</b></div>' +
+              '<div><span>Avg Entry</span><b>' + esc((Number(p.avgPrice || 0) * 100).toFixed(1) + "¢") + '</b></div>' +
+              '<div><span>Live Price</span><b>' + esc((Number(p.curPrice || 0) * 100).toFixed(1) + "¢") + '</b></div>' +
+              '<div><span>Cash PnL</span><b class="pos-pnl ' + pnlClass + '">' + esc(signedUsd(cashPnl)) + '</b></div>' +
+              '<div><span>Return</span><b class="pos-pnl ' + pnlClass + '">' + esc((pctPnl >= 0 ? "+" : "") + pctPnl.toFixed(1) + "%") + '</b></div>' +
+              '</div>' +
+              '<div class="pos-foot">' +
+              '<span>Value ' + esc(usd(p.currentValueUsd || 0)) + ' · Ends ' + esc(endStr) + '</span>' +
+              '<button type="button" class="qt-btn" data-action="mirror-trade" data-pos-idx="' + idx + '">⚡ Mirror Trade</button>' +
+              '</div>' +
+              '</article>'
+            );
+          })
+          .join("");
+        wrap.innerHTML = headHtml + '<div class="signals">' + cardsHtml + '</div>';
+      }
+
+      async function loadWalletMirrorUI(address, fallbackName = "") {
+        const addr = String(address || "").trim();
+        if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
+          toast("Enter a valid 0x Polymarket wallet address (42 chars)");
+          return;
+        }
+        state.selectedWallet = addr.toLowerCase();
+        const input = $("#copy-wallet-input");
+        if (input) input.value = addr;
+        $$(".whale-card").forEach((card) => {
+          card.classList.toggle("active", String(card.dataset.wallet || "").toLowerCase() === state.selectedWallet);
+        });
+        state.mirrorLoading = true;
+        $("#copy-status").textContent = "Loading wallet positions…";
+        $("#mirror-wrap").innerHTML =
+          '<div class="empty"><strong>Scanning wallet ' + esc(addr.slice(0, 6) + "…" + addr.slice(-4)) + '…</strong><p>Fetching live open Polymarket positions from Data API v2.</p></div>';
+        try {
+          const data = await api("/api/wallet/mirror?address=" + encodeURIComponent(addr) + "&limit=25");
+          $("#copy-status").textContent = data.count + " open positions";
+          renderWalletMirror(data, fallbackName);
+        } catch (err) {
+          $("#copy-status").textContent = "Mirror unavailable";
+          $("#mirror-wrap").innerHTML =
+            '<div class="empty"><strong>Failed to load wallet positions.</strong><p>' + esc(err?.message || "Try again in a moment.") + "</p></div>";
+        } finally {
+          state.mirrorLoading = false;
+        }
+      }
+
+      function openMirrorQuickTrade(posIdx) {
+        const list = state.mirrorData?.positions || [];
+        const pos = list[Number(posIdx)];
+        if (!pos) return;
+        const qt = pos.quickTrade || {};
+        qtState.kind = "mirror";
+        qtState.item = {
+          question: pos.title,
+          slug: qt.slug || pos.slug || pos.eventSlug || "",
+          conditionId: qt.conditionId || pos.conditionId || "",
+          tokenId: qt.tokenId || pos.tokenId || "",
+          outcome: qt.outcome || pos.outcome || "Yes",
+          side: "BUY",
+          price: qt.suggestedPrice || pos.curPrice || 0.5
+        };
+        qtState.context = null;
+        $("#qt-question").textContent = pos.title || "Polymarket Market";
+        const slug = qtState.item.slug;
+        $("#qt-poly-link").href = pos.polymarketUrl || (slug ? "https://polymarket.com/event/" + encodeURIComponent(slug) : "https://polymarket.com/");
+        const outcomes = Array.isArray(qt.outcomes) && qt.outcomes.length ? qt.outcomes : [qtState.item.outcome];
+        const tokenIds = Array.isArray(qt.tokenIds) && qt.tokenIds.length ? qt.tokenIds : (qtState.item.tokenId ? [qtState.item.tokenId] : []);
+        populateQtOutcomes(outcomes, tokenIds, qtState.item.outcome);
+        $("#qt-side").value = "BUY";
+        if (qtState.item.price > 0 && qtState.item.price < 1) {
+          $("#qt-price").value = Number(qtState.item.price).toFixed(2);
+        }
+        $("#qt-modal").hidden = false;
+        document.body.style.overflow = "hidden";
+        updateQtSummary();
+        loadQuickTradeContext(qtState.item.tokenId, qtState.item.conditionId, slug, qtState.item.outcome);
+      }
+
+      function openQuickTradeBySlug(slug, outcome = "Yes") {
+        const cleanSlug = String(slug || "").trim();
+        if (!cleanSlug) return;
+        qtState.kind = "slug";
+        qtState.item = {
+          question: cleanSlug.replace(/-/g, " "),
+          slug: cleanSlug,
+          conditionId: "",
+          tokenId: "",
+          outcome: outcome || "Yes",
+          side: "BUY",
+          price: 0.5
+        };
+        qtState.context = null;
+        $("#qt-question").textContent = "Loading market: " + cleanSlug;
+        $("#qt-poly-link").href = "https://polymarket.com/event/" + encodeURIComponent(cleanSlug);
+        populateQtOutcomes(["Yes", "No"], [], outcome || "Yes");
+        $("#qt-side").value = "BUY";
+        $("#qt-modal").hidden = false;
+        document.body.style.overflow = "hidden";
+        updateQtSummary();
+        loadQuickTradeContext("", "", cleanSlug, outcome || "Yes").then(() => {
+          if (qtState.context?.question) {
+            $("#qt-question").textContent = qtState.context.question;
+          }
+        });
       }
 
       function render(data) {
@@ -2442,6 +2748,9 @@
         if (action === "open-pro") openModal();
         else if (action === "close-modal") closeModal();
         else if (action === "quick-trade") openQuickTrade(target.dataset.qtKind || "signal", target.dataset.qtId || "");
+        else if (action === "mirror-trade") openMirrorQuickTrade(target.dataset.posIdx || "0");
+        else if (action === "select-whale") loadWalletMirrorUI(target.dataset.wallet || "", target.dataset.whaleName || "");
+        else if (action === "refresh-copy") loadWhaleLeaderboardUI(false);
         else if (action === "close-qt") closeQuickTrade();
         else if (action === "qt-connect") qtConnectWallet();
         else if (action === "qt-submit") qtSubmitOrder();
@@ -2461,6 +2770,11 @@
       });
 
       $("#alerts-form")?.addEventListener("submit", saveAlertsConfig);
+      $("#copy-wallet-form")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const val = ($("#copy-wallet-input")?.value || "").trim();
+        loadWalletMirrorUI(val);
+      });
       $("#alert-score")?.addEventListener("input", (event) => {
         const el = $("#alert-score-val");
         if (el) el.textContent = event.target.value;
@@ -2496,6 +2810,7 @@
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
         if (state.feedTab === "uma") loadDisputes();
+        else if (state.feedTab === "copy") loadWhaleLeaderboardUI(false);
         else load();
       });
 
@@ -2524,6 +2839,21 @@
         applyIdeCheckoutHandoff();
         load();
         loadDisputes();
+        const qs = new URLSearchParams(window.location.search || "");
+        const qTab = (qs.get("tab") || "").toLowerCase();
+        const qWallet = (qs.get("wallet") || qs.get("mirror") || "").trim();
+        const qSlug = (qs.get("slug") || "").trim();
+        if (qTab === "copy" || qWallet) {
+          setFeedTab("copy");
+          if (qWallet && /^0x[0-9a-fA-F]{40}$/.test(qWallet)) {
+            loadWalletMirrorUI(qWallet);
+          }
+        } else if (qTab === "uma" || window.location.hash === "#oraclewatch") {
+          setFeedTab("uma");
+        }
+        if (qSlug) {
+          openQuickTradeBySlug(qSlug, qs.get("outcome") || "Yes");
+        }
         if (state.key) loadAlertsConfig();
         schedule();
       }

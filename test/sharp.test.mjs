@@ -14,6 +14,7 @@ import worker, {
   __resetSnapshotCache,
   loadOracleWatch,
   __resetOracleWatchCache,
+  __resetLeaderboardCache,
   normalizeDisputeMarket,
   __resetMemoryStore,
   formatDiscordEmbed,
@@ -481,7 +482,7 @@ test("OracleWatch parses UMA JSON-string fields and computes deterministic metri
   assert.ok(malformed.disputeScore >= 0 && malformed.disputeScore <= 100);
 });
 
-test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.1 User-Agent", async () => {
+test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.2 User-Agent", async () => {
   const startedUrls = [];
   const seenHeaders = [];
   let release;
@@ -520,7 +521,7 @@ test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.1 User
   assert.ok(watch.sources.disputed.ok);
   assert.ok(watch.sources.proposed.ok);
   for (const headers of seenHeaders) {
-    assert.equal(headers["user-agent"], "Sharp/2.1 (+https://sharp.monis.dpdns.org)");
+    assert.equal(headers["user-agent"], "Sharp/2.2 (+https://sharp.monis.dpdns.org)");
   }
   for (const url of startedUrls) {
     assert.match(url, /uma_resolution_status=(disputed|proposed)/);
@@ -879,7 +880,7 @@ test("/api/disputes free tier returns top 8 plus the full aggregate summary", as
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
-  assert.equal(body.version, "2.1.0");
+  assert.equal(body.version, "2.2.0");
   assert.equal(body.tier, "free");
   assert.equal(body.count, 8);
   assert.equal(body.opportunities.length, 8);
@@ -1503,7 +1504,7 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
     ENV
   );
   const listBody = await list.json();
-  assert.equal(listBody.result.tools.length, 8);
+  assert.equal(listBody.result.tools.length, 10);
   assert.deepEqual(
     listBody.result.tools.map((tool) => tool.name),
     [
@@ -1514,7 +1515,9 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
       "sharp_scan_clusters",
       "sharp_scan_uma_disputes",
       "sharp_orderbook_sizing",
-      "sharp_build_clob_v2_order"
+      "sharp_build_clob_v2_order",
+      "sharp_top_whales",
+      "sharp_mirror_wallet"
     ]
   );
 
@@ -1624,7 +1627,7 @@ test("discovery and health routes respond", async () => {
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
-  assert.equal(healthBody.version, "2.1.0");
+  assert.equal(healthBody.version, "2.2.0");
   assert.equal(healthBody.signingSecret, true);
   assert.equal(healthBody.storage, "memory");
 
@@ -1655,7 +1658,7 @@ test("discovery and health routes respond", async () => {
   const server = await worker.fetch(request("/server.json"), ENV);
   const serverBody = await server.json();
   assert.equal(serverBody.name, "io.github.adityawirawan002/sharp");
-  assert.equal(serverBody.version, "2.1.0");
+  assert.equal(serverBody.version, "2.2.0");
   assert.ok(serverBody.description.length <= 100, `server.json description too long: ${serverBody.description.length}`);
 
   const page = await worker.fetch(request("/"), ENV);
@@ -2999,7 +3002,8 @@ test("POST /tg/webhook enforces secret auth and handles /start, /whales, /cluste
     );
     assert.equal(startCall.payload.reply_markup.inline_keyboard[1][0].callback_data, "whales");
     assert.equal(startCall.payload.reply_markup.inline_keyboard[1][1].callback_data, "uma");
-    assert.match(startCall.payload.reply_markup.inline_keyboard[2][0].url, /startgroup=true/);
+    assert.equal(startCall.payload.reply_markup.inline_keyboard[2][0].callback_data, "top");
+    assert.match(startCall.payload.reply_markup.inline_keyboard[3][0].url, /startgroup=true/);
 
     // 3) /whales
     const whalesRes = await worker.fetch(
@@ -3076,6 +3080,218 @@ test("POST /tg/webhook enforces secret auth and handles /start, /whales, /cluste
     );
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Copy Whales: Leaderboard, Wallet Mirror, MCP & Telegram (v2.2.0)    */
+/* ------------------------------------------------------------------ */
+
+test("GET /api/leaderboard/whales, /api/wallet/mirror, MCP sharp_top_whales & sharp_mirror_wallet, and TG /top & /mirror", async () => {
+  const origFetch = globalThis.fetch;
+  const whaleAddr = "0xad5353afe30c2da57709e2704ef3ccdcf67eef24";
+  const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
+  const env = {
+    POLY_BUILDER_CODE: activeCode,
+    SHARP_TG_BOT_TOKEN: "test-bot-token",
+    SHARP_TG_WEBHOOK_SECRET: "test-tg-secret-22"
+  };
+  let lbCalls = 0;
+  let failLb = false;
+  const tgCalls = [];
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith("https://api.telegram.org/bot")) {
+      const method = u.split("/").pop();
+      tgCalls.push({ method, payload: JSON.parse(init.body || "{}") });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+    }
+    if (u.startsWith("https://data-api.polymarket.com/v2/leaderboard")) {
+      lbCalls += 1;
+      if (failLb) return new Response("upstream down", { status: 503 });
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              rank: 1,
+              user_id: whaleAddr,
+              user_name: "xtxpleasecallme",
+              pnl: 875890.42,
+              volume: 4210000.1,
+              x_username: "xtxwhale",
+              verified: true
+            },
+            {
+              rank: 2,
+              user_id: "0x4bff30af91642dc7d2b19a8664378fe55c45fc26",
+              user_name: "Sassy-Bucket",
+              pnl: 2063635.98,
+              volume: 14178183.24,
+              verified: false
+            }
+          ]
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.startsWith("https://data-api.polymarket.com/v2/positions")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              proxy_wallet: whaleAddr,
+              token_id: "6638895201070039547671726076818069674458322142629985177641367819559425166288",
+              opposite_token_id: "1111111111111111111111111111111111111111111111111111111111111111",
+              condition_id: "0xa01d48a973e40770719dab42faf1aeae5da4376d9eca46e77265c7551d1be0f7",
+              current_size: 25174.306,
+              avg_price: 0.9415,
+              entry_cost_usdc: 23701.6,
+              current_price: 0.996,
+              current_value: 25073.61,
+              unrealized_pnl: 1370.29,
+              total_pnl: 1370.29,
+              percent_pnl: 5.78,
+              status: "OPEN",
+              redeemable: false,
+              title: "Will Delcy Rodríguez be the leader of Venezuela end of 2026?",
+              slug: "will-delcy-rodrguez-be-the-leader-of-venezuela-end-of-2026",
+              event_slug: "venezuela-leader-end-of-2026",
+              outcome: "No",
+              opposite_outcome: "Yes",
+              end_date: "2027-01-01",
+              name: "xtxpleasecallme"
+            },
+            {
+              proxy_wallet: whaleAddr,
+              token_id: "999999999999",
+              condition_id: "0x0000000000000000000000000000000000000000000000000000000000000001",
+              current_size: 5000,
+              avg_price: 0.5,
+              current_price: 0.0,
+              current_value: 0.0,
+              unrealized_pnl: -2500,
+              percent_pnl: -100,
+              status: "REDEEMABLE",
+              redeemable: true,
+              title: "Expired resolved market",
+              slug: "expired-market",
+              outcome: "Yes",
+              end_date: "2026-11-01"
+            }
+          ]
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  try {
+    __resetLeaderboardCache();
+
+    // 1) GET /api/leaderboard/whales
+    const lbRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/api/leaderboard/whales?limit=15"), env);
+    assert.equal(lbRes.status, 200);
+    const lbBody = await lbRes.json();
+    assert.equal(lbBody.ok, true);
+    assert.equal(lbBody.version, "2.2.0");
+    assert.equal(lbBody.count, 2);
+    assert.equal(lbBody.whales[0].address, whaleAddr);
+    assert.equal(lbBody.whales[0].name, "xtxpleasecallme");
+    assert.equal(lbBody.builder.builderCode, activeCode);
+    assert.equal(lbCalls, 1);
+
+    // 2) Graceful fallback when upstream hiccups (different period with no cache -> degraded 200)
+    failLb = true;
+    const degradedRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/api/leaderboard/whales?period=day&limit=5"), env);
+    assert.equal(degradedRes.status, 200);
+    const degradedBody = await degradedRes.json();
+    assert.equal(degradedBody.ok, true);
+    assert.equal(degradedBody.degraded, true);
+    assert.deepEqual(degradedBody.whales, []);
+    failLb = false;
+
+    // 3) GET /api/wallet/mirror validates address
+    const badMirror = await worker.fetch(new Request("https://sharp.monis.dpdns.org/api/wallet/mirror?address=not-an-address"), env);
+    assert.equal(badMirror.status, 400);
+    const badBody = await badMirror.json();
+    assert.equal(badBody.error.code, "invalid_address");
+
+    // 4) GET /api/wallet/mirror returns live OPEN positions (filtering REDEEMABLE by default) with Quick Trade params
+    const mirrorRes = await worker.fetch(new Request(`https://sharp.monis.dpdns.org/api/wallet/mirror?address=${whaleAddr}`), env);
+    assert.equal(mirrorRes.status, 200);
+    const mirrorBody = await mirrorRes.json();
+    assert.equal(mirrorBody.ok, true);
+    assert.equal(mirrorBody.count, 1);
+    assert.equal(mirrorBody.summary.redeemableFiltered, 1);
+    assert.equal(mirrorBody.positions[0].outcome, "No");
+    assert.equal(mirrorBody.positions[0].quickTrade.tokenId, mirrorBody.positions[0].tokenId);
+    assert.equal(mirrorBody.positions[0].quickTrade.side, "BUY");
+    assert.equal(mirrorBody.builder.builderCodeActive, true);
+
+    // 5) MCP /.well-known/mcp.json & sharp_top_whales + sharp_mirror_wallet (10 tools total)
+    const wellKnown = await (await worker.fetch(new Request("https://sharp.monis.dpdns.org/.well-known/mcp.json"), env)).json();
+    assert.equal(wellKnown.tools.length, 10);
+    assert.ok(wellKnown.tools.includes("sharp_top_whales"));
+    assert.ok(wellKnown.tools.includes("sharp_mirror_wallet"));
+
+    const mcpTop = await (
+      await worker.fetch(
+        jsonRequest("/mcp", {
+          jsonrpc: "2.0",
+          id: 91,
+          method: "tools/call",
+          params: { name: "sharp_top_whales", arguments: { time_period: "week", limit: 2 } }
+        }),
+        env
+      )
+    ).json();
+    assert.equal(mcpTop.result.structuredContent.count, 2);
+    assert.equal(mcpTop.result.structuredContent.whales[0].address, whaleAddr);
+
+    const mcpMirror = await (
+      await worker.fetch(
+        jsonRequest("/mcp", {
+          jsonrpc: "2.0",
+          id: 92,
+          method: "tools/call",
+          params: { name: "sharp_mirror_wallet", arguments: { address: whaleAddr, limit: 10 } }
+        }),
+        env
+      )
+    ).json();
+    assert.equal(mcpMirror.result.structuredContent.count, 1);
+    assert.equal(mcpMirror.result.structuredContent.positions[0].outcome, "No");
+
+    // 6) Telegram /top, /mirror <0x...>, and mirror:<0x...> callback
+    const hdr = { "x-telegram-bot-api-secret-token": "test-tg-secret-22" };
+    const topTg = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 201, message: { chat: { id: 555, type: "private" }, text: "/top" } }, hdr),
+      env
+    );
+    assert.equal(topTg.status, 200);
+    assert.match(tgCalls.at(-1).payload.text, /Top Weekly Profitable Polymarket Whales/);
+    assert.equal(tgCalls.at(-1).payload.reply_markup.inline_keyboard[0][0].text, "⚡ Mirror on Sharp");
+
+    const mirrorTg = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 202, message: { chat: { id: 555, type: "private" }, text: `/mirror ${whaleAddr}` } }, hdr),
+      env
+    );
+    assert.equal(mirrorTg.status, 200);
+    assert.match(tgCalls.at(-1).payload.text, /Wallet Mirror/);
+    assert.match(tgCalls.at(-1).payload.text, /Venezuela/);
+    assert.equal(tgCalls.at(-1).payload.reply_markup.inline_keyboard[0][0].text, "⚡ Mirror on Sharp");
+    assert.match(tgCalls.at(-1).payload.reply_markup.inline_keyboard[0][0].web_app.url, new RegExp(whaleAddr));
+
+    // 7) HTML dashboard includes Copy Whales tab
+    const html = await (await worker.fetch(new Request("https://sharp.monis.dpdns.org/"), env)).text();
+    assert.match(html, /id="tab-copy"/);
+    assert.match(html, /Copy Whales/);
+    assert.match(html, /⚡ Mirror Trade/);
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetLeaderboardCache();
   }
 });
 
