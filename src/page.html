@@ -611,6 +611,72 @@
     @media (max-width:440px){
       .whale-grid{grid-template-columns:1fr}
     }
+    /* Polymarket Perps (89) */
+    .perps-toolbar{
+      display:flex;align-items:center;justify-content:space-between;gap:10px;
+      flex-wrap:wrap;margin-bottom:12px;
+    }
+    .perps-pills,.perps-sort{
+      display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+    }
+    .perps-pill{
+      padding:6px 11px;border-radius:999px;border:1px solid var(--line);
+      background:#0c0e11;color:var(--muted);font-family:var(--mono);font-size:11px;
+      cursor:pointer;transition:border-color .15s,color .15s,background .15s;
+    }
+    .perps-pill:hover{border-color:rgba(200,255,77,.45);color:var(--text)}
+    .perps-pill.active{
+      border-color:var(--acid);background:rgba(200,255,77,.12);color:var(--acid);font-weight:700;
+    }
+    .perps-search-row{
+      display:flex;align-items:center;justify-content:space-between;gap:10px;
+      flex-wrap:wrap;margin-bottom:12px;
+    }
+    .perps-search-row input{
+      flex:1 1 200px;padding:8px 11px;border-radius:9px;
+      border:1px solid var(--line);background:#0a0b0d;color:var(--text);
+      font-family:var(--mono);font-size:12px;
+    }
+    .perps-search-row input:focus{outline:none;border-color:var(--acid)}
+    .perps-links{
+      display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+      padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#0a0b0d;
+      margin-bottom:12px;font-family:var(--mono);font-size:11px;color:var(--muted);
+    }
+    .perps-links a{color:var(--acid);text-decoration:none}
+    .perps-links a:hover{text-decoration:underline}
+    .perps-cli{
+      display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;
+    }
+    .perps-cli code{
+      padding:3px 7px;border-radius:5px;border:1px solid var(--line);
+      background:#111419;color:#d8f89a;font-size:11px;
+    }
+    .perps-table-wrap{
+      border:1px solid var(--line);border-radius:12px;background:#0c0e11;
+      overflow-x:auto;
+    }
+    .perps-table{
+      width:100%;border-collapse:collapse;font-size:12.5px;min-width:640px;
+    }
+    .perps-table th,.perps-table td{
+      padding:10px 12px;border-bottom:1px solid var(--line-soft);text-align:left;vertical-align:middle;
+    }
+    .perps-table th{
+      font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.1em;
+      color:var(--muted-2);background:#090a0c;white-space:nowrap;
+    }
+    .perps-table tbody tr:last-child td{border-bottom:0}
+    .perps-table tbody tr:hover{background:rgba(255,255,255,.025)}
+    .perps-sym{font-family:var(--mono);font-weight:700;color:var(--text)}
+    .perps-sub{display:block;font-family:var(--mono);font-size:10px;color:var(--muted-2);font-weight:400}
+    .perps-cat{
+      display:inline-block;padding:2px 7px;border-radius:999px;font-family:var(--mono);
+      font-size:10px;border:1px solid var(--line);color:var(--muted);background:#101216;white-space:nowrap;
+    }
+    .perps-num{font-family:var(--mono);white-space:nowrap}
+    .perps-pos{color:var(--acid)}
+    .perps-neg{color:var(--red)}
   </style>
 </head>
 <body>
@@ -621,6 +687,7 @@
     </a>
     <nav class="nav" aria-label="Main navigation">
       <a href="#feed">Live feed</a>
+      <a href="/perps">Perps (89)</a>
       <a href="#pricing">Pricing</a>
       <a href="/openapi.json">API</a>
       <a href="/llms.txt">LLMs</a>
@@ -662,6 +729,7 @@
           <button type="button" class="feed-tab active" id="tab-whale" data-feed-tab="whale" role="tab" aria-selected="true" aria-controls="panel-whale">Whale Radar</button>
           <button type="button" class="feed-tab" id="tab-uma" data-feed-tab="uma" role="tab" aria-selected="false" aria-controls="panel-uma">OracleWatch (UMA) <span class="feed-badge" id="uma-badge" hidden>0</span></button>
           <button type="button" class="feed-tab" id="tab-copy" data-feed-tab="copy" role="tab" aria-selected="false" aria-controls="panel-copy">Copy Whales <span class="feed-badge" id="copy-badge" hidden>15</span></button>
+          <button type="button" class="feed-tab" id="tab-perps" data-feed-tab="perps" role="tab" aria-selected="false" aria-controls="panel-perps">🔥 Perps (89) <span class="feed-badge" id="perps-badge">89</span></button>
         </div>
 
         <div id="panel-whale" role="tabpanel" aria-labelledby="tab-whale">
@@ -761,6 +829,75 @@
               <strong>Select a whale above or paste any 0x wallet.</strong>
               <p>Click any position's ⚡ Mirror Trade button to sign a non-custodial CLOB V2 order directly from your wallet.</p>
             </div>
+          </div>
+        </div>
+
+        <div id="panel-perps" role="tabpanel" aria-labelledby="tab-perps" hidden>
+          <div class="feed-head">
+            <div>
+              <h2 id="perps-title">Polymarket Perps (89)</h2>
+              <p id="perps-sub">Live 1h &amp; annualized funding APR, mark price, Open Interest &amp; L/S traders</p>
+            </div>
+            <div class="feed-controls">
+              <span class="status" id="perps-status">Ready</span>
+              <button class="icon-btn" data-action="refresh-perps" title="Refresh Polymarket Perps" aria-label="Refresh Polymarket Perps">↻</button>
+            </div>
+          </div>
+
+          <div class="uma-summary" id="perps-summary">
+            <div class="uma-stat"><b id="perps-stat-count">89</b><span>Live Markets</span></div>
+            <div class="uma-stat"><b id="perps-stat-oi">—</b><span>Total OI USD</span></div>
+            <div class="uma-stat"><b id="perps-stat-ls">—</b><span>L/S Traders</span></div>
+            <div class="uma-stat"><b id="perps-stat-top">—</b><span>Top |APR|</span></div>
+          </div>
+
+          <div class="perps-toolbar">
+            <div class="perps-pills" role="group" aria-label="Filter Perps by category">
+              <button type="button" class="perps-pill active" data-perps-cat="all">All</button>
+              <button type="button" class="perps-pill" data-perps-cat="pre_ipo">Pre-IPO</button>
+              <button type="button" class="perps-pill" data-perps-cat="commodity">GPU &amp; Commodity</button>
+              <button type="button" class="perps-pill" data-perps-cat="equity">Equities</button>
+              <button type="button" class="perps-pill" data-perps-cat="crypto">Crypto</button>
+              <button type="button" class="perps-pill" data-perps-cat="index">Indices</button>
+            </div>
+            <div class="perps-sort" role="group" aria-label="Sort Perps">
+              <button type="button" class="perps-pill active" data-perps-sort="apr">Sort: |APR|</button>
+              <button type="button" class="perps-pill" data-perps-sort="oi">Sort: OI USD</button>
+            </div>
+          </div>
+
+          <div class="perps-search-row">
+            <input id="perps-search" type="search" placeholder="Filter symbol (H100, OPENAI, BTC, NVDA…)" autocomplete="off" spellcheck="false">
+          </div>
+
+          <div class="perps-links">
+            <span class="perps-cli">
+              <code>npx @moni73/sharp-poly-cli perps</code>
+              <button type="button" class="perps-pill" data-action="copy" data-copy="npx @moni73/sharp-poly-cli perps">Copy CLI</button>
+            </span>
+            <span>
+              <a href="/perps">SEO Table</a> ·
+              <a href="https://funding.monis.dpdns.org/polymarket-perps-funding" target="_blank" rel="noopener">Full Funding Radar ↗</a>
+            </span>
+          </div>
+
+          <div class="perps-table-wrap">
+            <table class="perps-table" aria-label="Polymarket Perps live funding rates">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Category</th>
+                  <th>Mark Price</th>
+                  <th>OI USD</th>
+                  <th>L/S Traders</th>
+                  <th>1h Funding</th>
+                  <th>Annualized APR</th>
+                </tr>
+              </thead>
+              <tbody id="perps-tbody" aria-live="polite">
+                <tr><td colspan="7" class="perps-num">Loading 89 Polymarket Perps markets…</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -1131,6 +1268,11 @@
         selectedWallet: "",
         mirrorData: null,
         mirrorLoading: false,
+        perpsData: null,
+        perpsLoading: false,
+        perpsCategory: "all",
+        perpsSort: "apr",
+        perpsQuery: "",
         filters: { minUsd: "", minScore: "", query: "" }
       };
 
@@ -1361,7 +1503,7 @@
       }
 
       function setFeedTab(tab) {
-        state.feedTab = tab === "uma" ? "uma" : tab === "copy" ? "copy" : "whale";
+        state.feedTab = tab === "uma" ? "uma" : tab === "copy" ? "copy" : tab === "perps" ? "perps" : "whale";
         $$(".feed-tab").forEach((button) => {
           const active = button.dataset.feedTab === state.feedTab;
           button.classList.toggle("active", active);
@@ -1370,9 +1512,218 @@
         $("#panel-whale").hidden = state.feedTab !== "whale";
         $("#panel-uma").hidden = state.feedTab !== "uma";
         $("#panel-copy").hidden = state.feedTab !== "copy";
+        $("#panel-perps").hidden = state.feedTab !== "perps";
         if (state.feedTab === "uma") loadDisputes();
         if (state.feedTab === "copy") {
           if (!state.leaderboard) loadWhaleLeaderboardUI(!state.selectedWallet);
+        }
+        if (state.feedTab === "perps") {
+          if (!state.perpsData) loadPerpsUI();
+          else renderPerpsUI();
+        }
+      }
+
+      function perpsCatLabel(cat) {
+        const c = String(cat || "").toLowerCase();
+        if (c === "pre_ipo") return "Pre-IPO";
+        if (c === "commodity") return "GPU & Commodity";
+        if (c === "equity") return "Equities";
+        if (c === "crypto") return "Crypto";
+        if (c === "index") return "Indices";
+        return c ? c.toUpperCase() : "Other";
+      }
+
+      function fmtPerpPrice(price) {
+        const n = Number(price || 0);
+        if (!Number.isFinite(n) || n <= 0) return "$0.00";
+        if (n >= 1000) return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        if (n >= 1) return "$" + n.toFixed(3);
+        return "$" + n.toFixed(4);
+      }
+
+      function fmtSignedPct(value, digits) {
+        const n = Number(value || 0);
+        if (!Number.isFinite(n)) return "0.00%";
+        return (n > 0 ? "+" : "") + n.toFixed(digits) + "%";
+      }
+
+      function syncPerpsControls() {
+        $$("[data-perps-cat]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.perpsCat === state.perpsCategory);
+        });
+        $$("[data-perps-sort]").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.perpsSort === state.perpsSort);
+        });
+      }
+
+      function renderPerpsUI() {
+        syncPerpsControls();
+        const data = state.perpsData;
+        const tbody = $("#perps-tbody");
+        if (!tbody) return;
+        const allMarkets = Array.isArray(data?.markets) ? data.markets : [];
+        const stats = data?.stats || {};
+        const totalMarkets = Number(data?.totalMarkets || allMarkets.length || 0);
+
+        const badge = $("#perps-badge");
+        if (badge && totalMarkets > 0) {
+          badge.textContent = String(totalMarkets);
+          badge.hidden = false;
+        }
+        const statCount = $("#perps-stat-count");
+        const statOi = $("#perps-stat-oi");
+        const statLs = $("#perps-stat-ls");
+        const statTop = $("#perps-stat-top");
+        if (statCount) statCount.textContent = String(totalMarkets);
+        if (statOi) statOi.textContent = usd(stats.totalOiUsd || 0);
+        if (statLs) {
+          statLs.textContent =
+            Number(stats.totalLongCount || 0).toLocaleString("en-US") +
+            "L / " +
+            Number(stats.totalShortCount || 0).toLocaleString("en-US") +
+            "S";
+        }
+        if (statTop) {
+          statTop.textContent = stats.topAbsAprSymbol
+            ? stats.topAbsAprSymbol + " " + fmtSignedPct(stats.topAbsAprPct, 1)
+            : "—";
+        }
+
+        let list = allMarkets;
+        if (state.perpsCategory !== "all") {
+          list = list.filter((m) => String(m.category || "").toLowerCase() === state.perpsCategory);
+        }
+        const q = String(state.perpsQuery || "").trim().toUpperCase();
+        if (q) {
+          list = list.filter((m) =>
+            String(m.symbol || "").toUpperCase().includes(q) ||
+            String(m.displaySymbol || "").toUpperCase().includes(q) ||
+            String(m.baseAsset || "").toUpperCase().includes(q)
+          );
+        }
+        const sorted = list.slice().sort((a, b) => {
+          if (state.perpsSort === "oi") {
+            const d = Number(b.oiUsd || 0) - Number(a.oiUsd || 0);
+            if (d !== 0) return d;
+            return Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0));
+          }
+          const d = Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0));
+          if (d !== 0) return d;
+          return Number(b.oiUsd || 0) - Number(a.oiUsd || 0);
+        });
+
+        const statusEl = $("#perps-status");
+        if (statusEl) {
+          statusEl.textContent = data?.degraded
+            ? "Cached · " + sorted.length + "/" + totalMarkets + " shown"
+            : sorted.length + "/" + totalMarkets + " live · 1h funding";
+        }
+
+        const frag = document.createDocumentFragment();
+        if (!sorted.length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 7;
+          td.className = "perps-num";
+          td.textContent = data?.warning || "No Polymarket Perps match the active filter.";
+          tr.appendChild(td);
+          frag.appendChild(tr);
+          tbody.replaceChildren(frag);
+          return;
+        }
+
+        for (const m of sorted) {
+          const tr = document.createElement("tr");
+          tr.dataset.perpSymbol = String(m.symbol || "");
+
+          const tdSym = document.createElement("td");
+          const symStrong = document.createElement("span");
+          symStrong.className = "perps-sym";
+          symStrong.textContent = String(m.displaySymbol || m.symbol || "PERP");
+          const symSub = document.createElement("span");
+          symSub.className = "perps-sub";
+          symSub.textContent =
+            String(m.baseAsset || "") +
+            (Number(m.maxLeverage || 0) > 0 ? " · " + Number(m.maxLeverage) + "x" : "");
+          tdSym.appendChild(symStrong);
+          tdSym.appendChild(symSub);
+          tr.appendChild(tdSym);
+
+          const tdCat = document.createElement("td");
+          const catSpan = document.createElement("span");
+          catSpan.className = "perps-cat";
+          catSpan.textContent = perpsCatLabel(m.category);
+          tdCat.appendChild(catSpan);
+          tr.appendChild(tdCat);
+
+          const tdPx = document.createElement("td");
+          tdPx.className = "perps-num";
+          tdPx.textContent = fmtPerpPrice(m.markPrice);
+          tr.appendChild(tdPx);
+
+          const tdOi = document.createElement("td");
+          tdOi.className = "perps-num";
+          tdOi.textContent = usd(Math.max(0, Number(m.oiUsd || 0)));
+          tr.appendChild(tdOi);
+
+          const tdLs = document.createElement("td");
+          tdLs.className = "perps-num";
+          const lSpan = document.createElement("span");
+          lSpan.className = "perps-pos";
+          lSpan.textContent = String(Number(m.longCount || 0)) + "L";
+          const sep = document.createTextNode(" / ");
+          const sSpan = document.createElement("span");
+          sSpan.className = "perps-neg";
+          sSpan.textContent = String(Number(m.shortCount || 0)) + "S";
+          tdLs.appendChild(lSpan);
+          tdLs.appendChild(sep);
+          tdLs.appendChild(sSpan);
+          tr.appendChild(tdLs);
+
+          const apr = Number(m.fundingAprPct || 0);
+          const rate1hPct = Number(m.fundingRate1h || 0) * 100;
+          const tone = apr > 0 ? " perps-pos" : apr < 0 ? " perps-neg" : "";
+
+          const td1h = document.createElement("td");
+          td1h.className = "perps-num" + tone;
+          td1h.textContent = fmtSignedPct(rate1hPct, 4);
+          tr.appendChild(td1h);
+
+          const tdApr = document.createElement("td");
+          tdApr.className = "perps-num" + tone;
+          const aprBold = document.createElement("strong");
+          aprBold.textContent = fmtSignedPct(apr, 2);
+          tdApr.appendChild(aprBold);
+          tr.appendChild(tdApr);
+
+          frag.appendChild(tr);
+        }
+        tbody.replaceChildren(frag);
+      }
+
+      async function loadPerpsUI() {
+        if (state.perpsLoading) return;
+        state.perpsLoading = true;
+        const statusEl = $("#perps-status");
+        if (statusEl) statusEl.textContent = "Loading Perps…";
+        try {
+          const data = await api("/api/perps?limit=200&sort=" + encodeURIComponent(state.perpsSort));
+          state.perpsData = data;
+          renderPerpsUI();
+        } catch (err) {
+          if (statusEl) statusEl.textContent = "Perps unavailable";
+          const tbody = $("#perps-tbody");
+          if (tbody) {
+            const tr = document.createElement("tr");
+            const td = document.createElement("td");
+            td.colSpan = 7;
+            td.className = "perps-num";
+            td.textContent = "Could not load Polymarket Perps: " + (err?.message || "try again shortly");
+            tr.appendChild(td);
+            tbody.replaceChildren(tr);
+          }
+        } finally {
+          state.perpsLoading = false;
         }
       }
 
@@ -2759,11 +3110,23 @@
       }
 
       document.addEventListener("click", (event) => {
-        const target = event.target.closest("[data-action], [data-plan], [data-chain], [data-feed-tab]");
+        const target = event.target.closest("[data-action], [data-plan], [data-chain], [data-feed-tab], [data-perps-cat], [data-perps-sort]");
         if (!target) return;
 
         if (target.dataset.feedTab) {
           setFeedTab(target.dataset.feedTab);
+          return;
+        }
+        if (target.dataset.perpsCat) {
+          state.perpsCategory = target.dataset.perpsCat;
+          if (state.perpsData) renderPerpsUI();
+          else loadPerpsUI();
+          return;
+        }
+        if (target.dataset.perpsSort) {
+          state.perpsSort = target.dataset.perpsSort;
+          if (state.perpsData) renderPerpsUI();
+          else loadPerpsUI();
           return;
         }
         if (target.dataset.plan) {
@@ -2782,6 +3145,7 @@
         else if (action === "mirror-trade") openMirrorQuickTrade(target.dataset.posIdx || "0");
         else if (action === "select-whale") loadWalletMirrorUI(target.dataset.wallet || "", target.dataset.whaleName || "");
         else if (action === "refresh-copy") loadWhaleLeaderboardUI(false);
+        else if (action === "refresh-perps") loadPerpsUI();
         else if (action === "close-qt") closeQuickTrade();
         else if (action === "qt-connect") qtConnectWallet();
         else if (action === "qt-submit") qtSubmitOrder();
@@ -2805,6 +3169,10 @@
         event.preventDefault();
         const val = ($("#copy-wallet-input")?.value || "").trim();
         loadWalletMirrorUI(val);
+      });
+      $("#perps-search")?.addEventListener("input", (event) => {
+        state.perpsQuery = String(event.target.value || "").trim();
+        if (state.perpsData) renderPerpsUI();
       });
       $("#alert-score")?.addEventListener("input", (event) => {
         const el = $("#alert-score-val");
@@ -2842,6 +3210,7 @@
         if (document.visibilityState !== "visible") return;
         if (state.feedTab === "uma") loadDisputes();
         else if (state.feedTab === "copy") loadWhaleLeaderboardUI(false);
+        else if (state.feedTab === "perps") loadPerpsUI();
         else load();
       });
 
@@ -2850,6 +3219,7 @@
         state.timer = setInterval(() => {
           if (document.visibilityState !== "visible") return;
           if (state.feedTab === "uma") loadDisputes();
+          else if (state.feedTab === "perps") loadPerpsUI();
           else load();
         }, 30000);
       }
@@ -2881,6 +3251,8 @@
           }
         } else if (qTab === "uma" || window.location.hash === "#oraclewatch") {
           setFeedTab("uma");
+        } else if (qTab === "perps") {
+          setFeedTab("perps");
         }
         if (qSlug) {
           openQuickTradeBySlug(qSlug, qs.get("outcome") || "Yes");

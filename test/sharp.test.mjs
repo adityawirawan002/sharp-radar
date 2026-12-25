@@ -15,6 +15,8 @@ import worker, {
   loadOracleWatch,
   __resetOracleWatchCache,
   __resetLeaderboardCache,
+  loadPolymarketPerps,
+  __resetPerpsCache,
   normalizeDisputeMarket,
   __resetMemoryStore,
   formatDiscordEmbed,
@@ -482,7 +484,7 @@ test("OracleWatch parses UMA JSON-string fields and computes deterministic metri
   assert.ok(malformed.disputeScore >= 0 && malformed.disputeScore <= 100);
 });
 
-test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.3 User-Agent", async () => {
+test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.4 User-Agent", async () => {
   const startedUrls = [];
   const seenHeaders = [];
   let release;
@@ -521,7 +523,7 @@ test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.3 User
   assert.ok(watch.sources.disputed.ok);
   assert.ok(watch.sources.proposed.ok);
   for (const headers of seenHeaders) {
-    assert.equal(headers["user-agent"], "Sharp/2.3 (+https://sharp.monis.dpdns.org)");
+    assert.equal(headers["user-agent"], "Sharp/2.4 (+https://sharp.monis.dpdns.org)");
   }
   for (const url of startedUrls) {
     assert.match(url, /uma_resolution_status=(disputed|proposed)/);
@@ -880,7 +882,7 @@ test("/api/disputes free tier returns top 8 plus the full aggregate summary", as
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
-  assert.equal(body.version, "2.3.0");
+  assert.equal(body.version, "2.4.0");
   assert.equal(body.tier, "free");
   assert.equal(body.count, 8);
   assert.equal(body.opportunities.length, 8);
@@ -1504,7 +1506,7 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
     ENV
   );
   const listBody = await list.json();
-  assert.equal(listBody.result.tools.length, 10);
+  assert.equal(listBody.result.tools.length, 11);
   assert.deepEqual(
     listBody.result.tools.map((tool) => tool.name),
     [
@@ -1517,7 +1519,8 @@ test("MCP initialize, tools/list, free preview, and Pro tool auth", async () => 
       "sharp_orderbook_sizing",
       "sharp_build_clob_v2_order",
       "sharp_top_whales",
-      "sharp_mirror_wallet"
+      "sharp_mirror_wallet",
+      "sharp_perps_funding"
     ]
   );
 
@@ -1627,7 +1630,7 @@ test("discovery and health routes respond", async () => {
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
-  assert.equal(healthBody.version, "2.3.0");
+  assert.equal(healthBody.version, "2.4.0");
   assert.equal(healthBody.signingSecret, true);
   assert.equal(healthBody.storage, "memory");
 
@@ -1658,7 +1661,7 @@ test("discovery and health routes respond", async () => {
   const server = await worker.fetch(request("/server.json"), ENV);
   const serverBody = await server.json();
   assert.equal(serverBody.name, "io.github.adityawirawan002/sharp");
-  assert.equal(serverBody.version, "2.3.0");
+  assert.equal(serverBody.version, "2.4.0");
   assert.ok(serverBody.description.length <= 100, `server.json description too long: ${serverBody.description.length}`);
 
   const page = await worker.fetch(request("/"), ENV);
@@ -3195,7 +3198,7 @@ test("GET /api/leaderboard/whales, /api/wallet/mirror, MCP sharp_top_whales & sh
     assert.equal(lbRes.status, 200);
     const lbBody = await lbRes.json();
     assert.equal(lbBody.ok, true);
-    assert.equal(lbBody.version, "2.3.0");
+    assert.equal(lbBody.version, "2.4.0");
     assert.equal(lbBody.count, 2);
     assert.equal(lbBody.whales[0].address, whaleAddr);
     assert.equal(lbBody.whales[0].name, "xtxpleasecallme");
@@ -3232,7 +3235,7 @@ test("GET /api/leaderboard/whales, /api/wallet/mirror, MCP sharp_top_whales & sh
 
     // 5) MCP /.well-known/mcp.json & sharp_top_whales + sharp_mirror_wallet (10 tools total)
     const wellKnown = await (await worker.fetch(new Request("https://sharp.monis.dpdns.org/.well-known/mcp.json"), env)).json();
-    assert.equal(wellKnown.tools.length, 10);
+    assert.equal(wellKnown.tools.length, 11);
     assert.ok(wellKnown.tools.includes("sharp_top_whales"));
     assert.ok(wellKnown.tools.includes("sharp_mirror_wallet"));
 
@@ -3497,11 +3500,12 @@ test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invali
     assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/<\/loc>/);
     assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/copy-whales<\/loc>/);
     assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/uma-disputes<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps<\/loc>/);
     assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/tma<\/loc>/);
     assert.match(smXml, new RegExp(`<loc>https://sharp\\.monis\\.dpdns\\.org/whale/${w1}</loc>`));
     assert.match(smXml, new RegExp(`<loc>https://sharp\\.monis\\.dpdns\\.org/whale/${w2}</loc>`));
 
-    // 7) GET /sitemap.xml fallback when upstream fails — still returns valid XML with 4 static routes
+    // 7) GET /sitemap.xml fallback when upstream fails — still returns valid XML with 5 static routes
     __resetLeaderboardCache();
     globalThis.fetch = async () => {
       throw new Error("upstream_down");
@@ -3510,14 +3514,360 @@ test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invali
     assert.equal(smFallbackRes.status, 200);
     const smFallbackXml = await smFallbackRes.text();
     const locs = smFallbackXml.match(/<loc>[^<]+<\/loc>/g) || [];
-    assert.equal(locs.length, 4);
+    assert.equal(locs.length, 5);
     assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/copy-whales<\/loc>/);
     assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/uma-disputes<\/loc>/);
+    assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps<\/loc>/);
     assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/tma<\/loc>/);
   } finally {
     globalThis.fetch = origFetch;
     __resetLeaderboardCache();
     __resetOracleWatchCache();
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Polymarket Perps (89) — API, Fallback, SEO, MCP & Telegram (v2.4.0)*/
+/* ------------------------------------------------------------------ */
+
+test("Polymarket Perps: GET /api/perps, direct upstream fallback, GET /perps SSR, MCP sharp_perps_funding, and TG /perps", async () => {
+  const origFetch = globalThis.fetch;
+  __resetPerpsCache();
+
+  const mockMarkets = [
+    {
+      instrumentId: 99,
+      symbol: "H100-USD",
+      displaySymbol: "H100-USD",
+      baseAsset: "H100",
+      category: "commodity",
+      markPrice: 2.662,
+      indexPrice: 2.69,
+      lastPrice: 2.664,
+      openInterestBase: 16000,
+      oiUsd: 42592,
+      longCount: 34,
+      shortCount: 28,
+      fundingRate1h: -0.00050636,
+      fundingAprPct: -443.57,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 3
+    },
+    {
+      instrumentId: 88,
+      symbol: "OPENAI-USD",
+      displaySymbol: "OPENAI-USD<script>alert(1)</script>",
+      baseAsset: "OPENAI",
+      category: "pre_ipo",
+      markPrice: 300.5,
+      indexPrice: 300.0,
+      lastPrice: 300.5,
+      openInterestBase: 5000,
+      oiUsd: 1502500,
+      longCount: 120,
+      shortCount: 45,
+      fundingRate1h: 0.000219,
+      fundingAprPct: 191.84,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 5
+    },
+    {
+      instrumentId: 10,
+      symbol: "BTC-USD",
+      displaySymbol: "BTC-USD",
+      baseAsset: "BTC",
+      category: "crypto",
+      markPrice: 95000,
+      indexPrice: 95010,
+      lastPrice: 95005,
+      openInterestBase: 85,
+      oiUsd: 8075000,
+      longCount: 600,
+      shortCount: 310,
+      fundingRate1h: 0.0000125,
+      fundingAprPct: 10.95,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 50
+    },
+    {
+      instrumentId: 20,
+      symbol: "NVDA-USD",
+      displaySymbol: "NVDA-USD",
+      baseAsset: "NVDA",
+      category: "equity",
+      markPrice: 140.25,
+      indexPrice: 140.2,
+      lastPrice: 140.25,
+      openInterestBase: 10000,
+      oiUsd: 1402500,
+      longCount: 95,
+      shortCount: 40,
+      fundingRate1h: -0.00008,
+      fundingAprPct: -70.08,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 10
+    },
+    {
+      instrumentId: 1,
+      symbol: "SP500-USD",
+      displaySymbol: "USA500-USD",
+      baseAsset: "SP500",
+      category: "index",
+      markPrice: 7404.1,
+      indexPrice: 7405.2,
+      lastPrice: 7403.4,
+      openInterestBase: 136.7,
+      oiUsd: 1012140.47,
+      longCount: 233,
+      shortCount: 93,
+      fundingRate1h: 0.00000625,
+      fundingAprPct: 5.48,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 50
+    },
+    {
+      instrumentId: 100,
+      symbol: "B300-USD",
+      displaySymbol: "B300-USD",
+      baseAsset: "B300",
+      category: "commodity",
+      markPrice: 9.85,
+      indexPrice: 9.9,
+      lastPrice: 9.85,
+      openInterestBase: 2600,
+      oiUsd: 25610,
+      longCount: 17,
+      shortCount: 7,
+      fundingRate1h: -0.00024013,
+      fundingAprPct: -210.35,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 3
+    }
+  ];
+
+  const tgCalls = [];
+  const tgEnv = {
+    ...ENV,
+    SHARP_TG_BOT_TOKEN: "test-bot-token",
+    SHARP_TG_WEBHOOK_SECRET: "tg-secret-perps"
+  };
+
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.startsWith("https://funding.monis.dpdns.org/api/polymarket-perps")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          venue: "polymarket_perps",
+          fetchedAt: "2026-12-25T20:50:00.000Z",
+          totalMarkets: mockMarkets.length,
+          markets: mockMarkets
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (s.startsWith("https://api.telegram.org/bot")) {
+      const method = s.split("/").pop();
+      const payload = JSON.parse(opts.body);
+      tgCalls.push({ method, payload });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    // 1) GET /api/perps default (sorted by |APR|, CORS *)
+    const resAll = await worker.fetch(request("/api/perps"), ENV);
+    assert.equal(resAll.status, 200);
+    assert.equal(resAll.headers.get("access-control-allow-origin"), "*");
+    const bodyAll = await resAll.json();
+    assert.equal(bodyAll.ok, true);
+    assert.equal(bodyAll.version, "2.4.0");
+    assert.equal(bodyAll.source, "funding_radar");
+    assert.equal(bodyAll.totalMarkets, 6);
+    assert.equal(bodyAll.markets[0].symbol, "H100-USD");
+    assert.equal(bodyAll.markets[1].symbol, "B300-USD");
+    assert.equal(bodyAll.markets[2].symbol, "OPENAI-USD");
+
+    // 2) GET /api/perps filtering & sorting (?category=pre_ipo, ?sort=oi, ?symbol=H100, ?limit=2)
+    const resCat = await worker.fetch(request("/api/perps?category=pre_ipo&limit=5"), ENV);
+    assert.equal(resCat.status, 200);
+    const bodyCat = await resCat.json();
+    assert.equal(bodyCat.count, 1);
+    assert.equal(bodyCat.markets[0].symbol, "OPENAI-USD");
+
+    const resOi = await worker.fetch(request("/api/perps?sort=oi&limit=2"), ENV);
+    assert.equal(resOi.status, 200);
+    const bodyOi = await resOi.json();
+    assert.equal(bodyOi.count, 2);
+    assert.equal(bodyOi.markets[0].symbol, "BTC-USD");
+    assert.equal(bodyOi.markets[1].symbol, "OPENAI-USD");
+
+    const resSym = await worker.fetch(request("/api/perps?symbol=nvda"), ENV);
+    const bodySym = await resSym.json();
+    assert.equal(bodySym.count, 1);
+    assert.equal(bodySym.markets[0].symbol, "NVDA-USD");
+
+    const resBadSort = await worker.fetch(request("/api/perps?sort=bogus"), ENV);
+    assert.equal(resBadSort.status, 400);
+
+    // 3) GET /perps SSR SEO page (dark theme, escHtml XSS protection, canonical, OG, JSON-LD, links, CLI)
+    const pageRes = await worker.fetch(request("/perps"), ENV);
+    assert.equal(pageRes.status, 200);
+    const pageHtml = await pageRes.text();
+    assert.match(pageHtml, /<title>Polymarket Perps Funding Rates &amp; Open Interest/);
+    assert.match(pageHtml, /<link rel="canonical" href="https:\/\/sharp\.monis\.dpdns\.org\/perps">/);
+    assert.match(pageHtml, /property="og:url" content="https:\/\/sharp\.monis\.dpdns\.org\/perps"/);
+    assert.match(pageHtml, /"@type":"WebApplication"/);
+    assert.match(pageHtml, /Top 25 Polymarket Perps by \|Funding APR\|/);
+    assert.match(pageHtml, /Top 25 Polymarket Perps by Open Interest \(OI USD\)/);
+    assert.match(pageHtml, /npx @moni73\/sharp-poly-cli perps/);
+    assert.match(pageHtml, /href="\/copy-whales"/);
+    assert.match(pageHtml, /href="\/uma-disputes"/);
+    assert.match(pageHtml, /href="\/\?tab=perps"/);
+    assert.match(pageHtml, /https:\/\/funding\.monis\.dpdns\.org\/polymarket-perps-funding/);
+    assert.doesNotMatch(pageHtml, /<script>alert\(1\)<\/script>/i);
+    assert.match(pageHtml, /OPENAI-USD&lt;script&gt;alert\(1\)&lt;\/script&gt;/i);
+
+    // 4) MCP 11th tool sharp_perps_funding & /.well-known/mcp.json
+    const wkRes = await worker.fetch(request("/.well-known/mcp.json"), ENV);
+    const wk = await wkRes.json();
+    assert.equal(wk.tools.length, 11);
+    assert.ok(wk.tools.includes("sharp_perps_funding"));
+
+    const mcpRes = await worker.fetch(
+      jsonRequest("/mcp", {
+        jsonrpc: "2.0",
+        id: 42,
+        method: "tools/call",
+        params: {
+          name: "sharp_perps_funding",
+          arguments: { category: "commodity", sort: "apr", limit: 5 }
+        }
+      }),
+      ENV
+    );
+    assert.equal(mcpRes.status, 200);
+    const mcpBody = await mcpRes.json();
+    assert.equal(mcpBody.result.isError, false);
+    const sc = mcpBody.result.structuredContent;
+    assert.equal(sc.tier, "free");
+    assert.equal(sc.category, "commodity");
+    assert.equal(sc.count, 2);
+    assert.equal(sc.markets[0].symbol, "H100-USD");
+
+    // 5) Telegram /perps command & callback_data: "perps"
+    const tgHdr = { "x-telegram-bot-api-secret-token": "tg-secret-perps" };
+    const tgCmdRes = await worker.fetch(
+      jsonRequest("/tg/webhook", { update_id: 501, message: { chat: { id: 777, type: "private" }, text: "/perps" } }, tgHdr),
+      tgEnv
+    );
+    assert.equal(tgCmdRes.status, 200);
+    assert.equal((await tgCmdRes.json()).handled, "command:perps");
+    const sendCall = tgCalls.find((c) => c.method === "sendMessage");
+    assert.ok(sendCall);
+    assert.match(sendCall.payload.text, /Top 5 Polymarket Perps by \|Funding APR\|/);
+    assert.match(sendCall.payload.text, /H100-USD/);
+    assert.equal(
+      sendCall.payload.reply_markup.inline_keyboard[0][0].text,
+      "⚡ Open Perps & Quick Trade"
+    );
+    assert.equal(
+      sendCall.payload.reply_markup.inline_keyboard[0][0].web_app.url,
+      "https://sharp.monis.dpdns.org/tma?tab=perps"
+    );
+    assert.equal(sendCall.payload.reply_markup.inline_keyboard[0][1].callback_data, "perps");
+
+    tgCalls.length = 0;
+    const tgCbRes = await worker.fetch(
+      jsonRequest(
+        "/tg/webhook",
+        {
+          update_id: 502,
+          callback_query: {
+            id: "cb-perps-1",
+            data: "perps",
+            message: { message_id: 55, chat: { id: 777, type: "private" } }
+          }
+        },
+        tgHdr
+      ),
+      tgEnv
+    );
+    assert.equal(tgCbRes.status, 200);
+    assert.equal((await tgCbRes.json()).handled, "callback:perps");
+    assert.ok(tgCalls.some((c) => c.method === "answerCallbackQuery"));
+    assert.ok(tgCalls.some((c) => c.method === "editMessageText" && /H100-USD/.test(c.payload.text)));
+
+    // 6) Dashboard HTML (Web & TMA) contains Perps (89) tab & panel
+    const dashHtml = await (await worker.fetch(request("/"), ENV)).text();
+    assert.match(dashHtml, /id="tab-perps"/);
+    assert.match(dashHtml, /id="panel-perps"/);
+    assert.match(dashHtml, /Perps \(89\)/);
+    assert.match(dashHtml, /https:\/\/funding\.monis\.dpdns\.org\/polymarket-perps-funding/);
+
+    // 7) Fallback directly to api.perpetuals.polymarket.com when Funding Radar fails
+    __resetPerpsCache();
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.startsWith("https://funding.monis.dpdns.org/")) {
+        return new Response("upstream_error", { status: 502 });
+      }
+      if (s.startsWith("https://api.perpetuals.polymarket.com/v1/info/instruments")) {
+        return new Response(
+          JSON.stringify([
+            {
+              instrument_id: 99,
+              symbol: "H100-USD",
+              display_symbol: "H100-USD",
+              base_asset: "H100",
+              category: "commodity",
+              funding_interval: "1h",
+              max_leverage: 3
+            }
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s.startsWith("https://api.perpetuals.polymarket.com/v1/info/tickers")) {
+        return new Response(
+          JSON.stringify([
+            {
+              instrument_id: 99,
+              symbol: "H100-USD",
+              mark_price: "2.662",
+              index_price: "2.69",
+              last_price: "2.664",
+              open_interest: "15000",
+              long_count: 34,
+              short_count: 28,
+              funding_rate: "-0.00050636"
+            }
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      throw new Error(`unexpected fallback fetch: ${s}`);
+    };
+    const fbData = await loadPolymarketPerps(ENV, { useCache: false });
+    assert.equal(fbData.ok, true);
+    assert.equal(fbData.source, "polymarket_perps_direct");
+    assert.equal(fbData.totalMarkets, 1);
+    assert.equal(fbData.markets[0].symbol, "H100-USD");
+    assert.equal(fbData.markets[0].fundingAprPct, -443.57);
+    assert.equal(fbData.markets[0].oiUsd, 39930);
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetPerpsCache();
   }
 });
 

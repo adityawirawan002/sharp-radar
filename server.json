@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   "name": "io.github.adityawirawan002/sharp",
-  "description": "Polymarket whale, cluster & UMA oracle dispute radar API, MCP, and push alerts (USDC).",
-  "version": "2.3.0",
+  "description": "Polymarket whale, Copy Whales, UMA oracle disputes & Perps (89) API, MCP & alerts (USDC).",
+  "version": "2.4.0",
   "websiteUrl": "https://sharp.monis.dpdns.org",
   "remotes": [
     {

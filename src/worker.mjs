@@ -10,10 +10,10 @@
  * PAGE_HTML assignment below.
  */
 
-const VERSION = "2.3.0";
+const VERSION = "2.4.0";
 const SERVICE = "sharp";
 const BASE_URL = "https://sharp.monis.dpdns.org";
-const USER_AGENT = `Sharp/2.3 (+${BASE_URL})`;
+const USER_AGENT = `Sharp/2.4 (+${BASE_URL})`;
 
 const TRADES_URL = "https://data-api.polymarket.com/v2/trades";
 const LEADERBOARD_URL = "https://data-api.polymarket.com/v2/leaderboard";
@@ -24,6 +24,11 @@ const UMA_DISPUTED_URL =
 const UMA_PROPOSED_URL =
   "https://gamma-api.polymarket.com/markets?limit=50&closed=false&uma_resolution_status=proposed&order=volume24hr&ascending=false";
 const UMA_CACHE_SECONDS = 30;
+const FUNDING_PERPS_URL = "https://funding.monis.dpdns.org/api/polymarket-perps";
+const POLY_PERPS_INSTRUMENTS_URL = "https://api.perpetuals.polymarket.com/v1/info/instruments";
+const POLY_PERPS_TICKERS_URL = "https://api.perpetuals.polymarket.com/v1/info/tickers";
+const PERPS_CACHE_TTL_MS = 60_000;
+const FUNDING_PERPS_PAGE_URL = "https://funding.monis.dpdns.org/polymarket-perps-funding";
 const LEADERBOARD_CACHE_TTL_MS = 120_000;
 const LEADERBOARD_KV_TTL_SECONDS = 6 * 60 * 60;
 const WALLET_MIRROR_CACHE_TTL_MS = 120_000;
@@ -2315,6 +2320,361 @@ export async function loadOracleWatch(
       throw error;
     });
   return oracleWatchCache.promise;
+}
+
+/* ------------------------------------------------------------------ */
+/* Polymarket Perps (89 Markets) — Cached Loader & Filter (v2.4.0)    */
+/* ------------------------------------------------------------------ */
+
+let perpsCache = { at: 0, data: null, promise: null };
+
+export function __resetPerpsCache() {
+  perpsCache = { at: 0, data: null, promise: null };
+}
+
+export function normalizePerpsCategory(raw) {
+  const val = String(raw || "all").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!val || val === "all") return "all";
+  if (val === "pre_ipo" || val === "preipo") return "pre_ipo";
+  if (val === "commodity" || val === "commodities" || val === "gpu" || val === "gpu_commodity") return "commodity";
+  if (val === "equity" || val === "equities" || val === "stock" || val === "stocks") return "equity";
+  if (val === "crypto") return "crypto";
+  if (val === "index" || val === "indices") return "index";
+  return val;
+}
+
+function perpsCategoryLabel(cat) {
+  const c = String(cat || "").toLowerCase();
+  if (c === "pre_ipo") return "Pre-IPO";
+  if (c === "commodity") return "GPU & Commodity";
+  if (c === "equity") return "Equities";
+  if (c === "crypto") return "Crypto";
+  if (c === "index") return "Indices";
+  return c ? c.toUpperCase() : "Other";
+}
+
+function computePerpsStats(markets) {
+  const list = Array.isArray(markets) ? markets : [];
+  const categories = {};
+  let totalOiUsd = 0;
+  let totalLongCount = 0;
+  let totalShortCount = 0;
+  let topAbsApr = null;
+  let topPositiveApr = null;
+  let topNegativeApr = null;
+  let topOi = null;
+  for (const m of list) {
+    const cat = String(m.category || "other").toLowerCase();
+    categories[cat] = (categories[cat] || 0) + 1;
+    const oi = Number(m.oiUsd || 0);
+    const apr = Number(m.fundingAprPct || 0);
+    totalOiUsd += Number.isFinite(oi) ? oi : 0;
+    totalLongCount += Number(m.longCount || 0) || 0;
+    totalShortCount += Number(m.shortCount || 0) || 0;
+    if (!topAbsApr || Math.abs(apr) > Math.abs(Number(topAbsApr.fundingAprPct || 0))) {
+      topAbsApr = m;
+    }
+    if (!topPositiveApr || apr > Number(topPositiveApr.fundingAprPct || -Infinity)) {
+      topPositiveApr = m;
+    }
+    if (!topNegativeApr || apr < Number(topNegativeApr.fundingAprPct || Infinity)) {
+      topNegativeApr = m;
+    }
+    if (!topOi || oi > Number(topOi.oiUsd || 0)) {
+      topOi = m;
+    }
+  }
+  return {
+    totalMarkets: list.length,
+    totalOiUsd: round2(totalOiUsd),
+    totalLongCount,
+    totalShortCount,
+    categories,
+    topAbsAprSymbol: topAbsApr?.symbol || null,
+    topAbsAprPct: topAbsApr ? round2(Number(topAbsApr.fundingAprPct || 0)) : null,
+    topPositiveAprSymbol: topPositiveApr?.symbol || null,
+    topPositiveAprPct: topPositiveApr ? round2(Number(topPositiveApr.fundingAprPct || 0)) : null,
+    topNegativeAprSymbol: topNegativeApr?.symbol || null,
+    topNegativeAprPct: topNegativeApr ? round2(Number(topNegativeApr.fundingAprPct || 0)) : null,
+    topOiSymbol: topOi?.symbol || null,
+    topOiUsd: topOi ? round2(Number(topOi.oiUsd || 0)) : null
+  };
+}
+
+function normalizeFundingRadarMarket(m) {
+  const symbol = String(m?.symbol || m?.displaySymbol || "").trim().toUpperCase();
+  const displaySymbol = String(m?.displaySymbol || symbol).trim().toUpperCase();
+  const baseAsset = String(m?.baseAsset || symbol.replace(/-USD$/, "")).trim().toUpperCase();
+  const category = String(m?.category || "other").trim().toLowerCase();
+  const markPrice = Number(m?.markPrice ?? m?.lastPrice ?? 0) || 0;
+  const indexPrice = Number(m?.indexPrice ?? markPrice) || 0;
+  const lastPrice = Number(m?.lastPrice ?? markPrice) || 0;
+  const openInterestBase = Number(m?.openInterestBase ?? 0) || 0;
+  const oiUsd = round2(Number(m?.oiUsd ?? openInterestBase * markPrice) || 0);
+  const fundingRate1h = Number(m?.fundingRate1h ?? 0) || 0;
+  const fundingAprPct = round2(
+    m?.fundingAprPct !== undefined && m?.fundingAprPct !== null
+      ? Number(m.fundingAprPct)
+      : fundingRate1h * 24 * 365 * 100
+  );
+  return {
+    instrumentId: Number(m?.instrumentId || 0) || 0,
+    symbol,
+    displaySymbol,
+    baseAsset,
+    category,
+    markPrice,
+    indexPrice,
+    lastPrice,
+    openInterestBase,
+    oiUsd,
+    longCount: Math.max(0, Math.round(Number(m?.longCount || 0) || 0)),
+    shortCount: Math.max(0, Math.round(Number(m?.shortCount || 0) || 0)),
+    fundingRate1h,
+    fundingAprPct,
+    fundingInterval: String(m?.fundingInterval || "1h"),
+    intervalHours: Number(m?.intervalHours || 1) || 1,
+    maxLeverage: Number(m?.maxLeverage || 0) || 0,
+    nextFunding: Number(m?.nextFunding || 0) || null,
+    timestamp: Number(m?.timestamp || 0) || null
+  };
+}
+
+function normalizeDirectPolymarketPerps(instruments, tickers) {
+  const instList = Array.isArray(instruments) ? instruments : [];
+  const tickerList = Array.isArray(tickers) ? tickers : [];
+  const tickerById = new Map();
+  const tickerBySymbol = new Map();
+  for (const t of tickerList) {
+    if (!t || typeof t !== "object") continue;
+    if (t.instrument_id !== undefined && t.instrument_id !== null) {
+      tickerById.set(Number(t.instrument_id), t);
+    }
+    if (t.symbol) {
+      tickerBySymbol.set(String(t.symbol).toUpperCase(), t);
+    }
+  }
+  const markets = [];
+  for (const inst of instList) {
+    if (!inst || typeof inst !== "object") continue;
+    const id = Number(inst.instrument_id || 0);
+    const symbol = String(inst.symbol || "").trim().toUpperCase();
+    if (!symbol) continue;
+    const t = tickerById.get(id) || tickerBySymbol.get(symbol) || {};
+    const markPrice = Number(t.mark_price || t.last_price || t.mid_price || 0) || 0;
+    const indexPrice = Number(t.index_price || markPrice) || 0;
+    const lastPrice = Number(t.last_price || markPrice) || 0;
+    const openInterestBase = Number(t.open_interest || 0) || 0;
+    const oiUsd = round2(openInterestBase * markPrice);
+    const fundingRate1h = Number(t.funding_rate || 0) || 0;
+    const fundingAprPct = round2(fundingRate1h * 24 * 365 * 100);
+    markets.push({
+      instrumentId: id,
+      symbol,
+      displaySymbol: String(inst.display_symbol || symbol).trim().toUpperCase(),
+      baseAsset: String(inst.base_asset || symbol.replace(/-USD$/, "")).trim().toUpperCase(),
+      category: String(inst.category || "other").trim().toLowerCase(),
+      markPrice,
+      indexPrice,
+      lastPrice,
+      openInterestBase,
+      oiUsd,
+      longCount: Math.max(0, Math.round(Number(t.long_count || 0) || 0)),
+      shortCount: Math.max(0, Math.round(Number(t.short_count || 0) || 0)),
+      fundingRate1h,
+      fundingAprPct,
+      fundingInterval: String(inst.funding_interval || "1h"),
+      intervalHours: 1,
+      maxLeverage: Number(inst.max_leverage || 0) || 0,
+      nextFunding: Number(t.next_funding || 0) || null,
+      timestamp: Number(t.timestamp || 0) || null
+    });
+  }
+  return markets;
+}
+
+export function filterAndSortPerps(data, { category = "all", sort = "apr", symbol = "", limit = 100 } = {}) {
+  const normCat = normalizePerpsCategory(category);
+  const normSort = String(sort || "apr").trim().toLowerCase() === "oi" ? "oi" : "apr";
+  const symQuery = String(symbol || "").trim().toUpperCase();
+  const cap = intParam(limit, 100, 1, 200);
+  const allMarkets = Array.isArray(data?.markets) ? data.markets : [];
+  let filtered = allMarkets;
+  if (normCat !== "all") {
+    filtered = filtered.filter((m) => String(m.category || "").toLowerCase() === normCat);
+  }
+  if (symQuery) {
+    filtered = filtered.filter(
+      (m) =>
+        String(m.symbol || "").toUpperCase().includes(symQuery) ||
+        String(m.displaySymbol || "").toUpperCase().includes(symQuery) ||
+        String(m.baseAsset || "").toUpperCase().includes(symQuery)
+    );
+  }
+  const sorted = [...filtered].sort((a, b) => {
+    if (normSort === "oi") {
+      const diff = Number(b.oiUsd || 0) - Number(a.oiUsd || 0);
+      if (diff !== 0) return diff;
+      return Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0));
+    }
+    const diff = Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0));
+    if (diff !== 0) return diff;
+    return Number(b.oiUsd || 0) - Number(a.oiUsd || 0);
+  });
+  const markets = sorted.slice(0, cap);
+  return {
+    ok: true,
+    service: SERVICE,
+    version: VERSION,
+    venue: "polymarket_perps",
+    venueLabel: "Polymarket Perps",
+    isDex: true,
+    fundingInterval: "1h",
+    source: data?.source || "funding_radar",
+    fetchedAt: data?.fetchedAt || new Date().toISOString(),
+    stale: Boolean(data?.stale),
+    degraded: Boolean(data?.degraded),
+    ...(data?.warning ? { warning: data.warning } : {}),
+    totalMarkets: allMarkets.length,
+    matchedCount: sorted.length,
+    count: markets.length,
+    category: normCat,
+    sort: normSort,
+    symbol: symQuery || null,
+    stats: data?.stats || computePerpsStats(allMarkets),
+    markets,
+    links: {
+      page: `${BASE_URL}/perps`,
+      dashboard: `${BASE_URL}/?tab=perps`,
+      fundingRadar: FUNDING_PERPS_PAGE_URL
+    }
+  };
+}
+
+export async function loadPolymarketPerps(
+  env = {},
+  { fetchImpl = globalThis.fetch, useCache = true } = {}
+) {
+  const ttlMs = Math.max(5_000, Number(env.PERPS_TTL_SECONDS || 60) * 1000 || PERPS_CACHE_TTL_MS);
+  const nowMs = Date.now();
+  if (useCache && perpsCache.data && nowMs - perpsCache.at < ttlMs) {
+    return perpsCache.data;
+  }
+  if (useCache && perpsCache.promise) return perpsCache.promise;
+
+  const run = async () => {
+    const primaryUrl = `${String(env.FUNDING_PERPS_URL || FUNDING_PERPS_URL)}?limit=200`;
+    try {
+      const primary = await fetchJson(primaryUrl, { fetchImpl, timeout: 7000 });
+      const rawMarkets = Array.isArray(primary?.markets) ? primary.markets : [];
+      if (rawMarkets.length > 0) {
+        const markets = rawMarkets.map(normalizeFundingRadarMarket).filter((m) => m.symbol);
+        return {
+          ok: true,
+          venue: "polymarket_perps",
+          venueLabel: "Polymarket Perps",
+          isDex: true,
+          fundingInterval: "1h",
+          source: "funding_radar",
+          fetchedAt: String(primary.fetchedAt || new Date().toISOString()),
+          stale: false,
+          degraded: false,
+          totalMarkets: markets.length,
+          stats: computePerpsStats(markets),
+          markets
+        };
+      }
+    } catch {
+      /* fall through to direct Polymarket Perpetuals API */
+    }
+
+    try {
+      const [instruments, tickers] = await Promise.all([
+        fetchJson(String(env.POLY_PERPS_INSTRUMENTS_URL || POLY_PERPS_INSTRUMENTS_URL), {
+          fetchImpl,
+          timeout: 8000
+        }),
+        fetchJson(String(env.POLY_PERPS_TICKERS_URL || POLY_PERPS_TICKERS_URL), {
+          fetchImpl,
+          timeout: 8000
+        })
+      ]);
+      const markets = normalizeDirectPolymarketPerps(instruments, tickers);
+      if (markets.length > 0) {
+        return {
+          ok: true,
+          venue: "polymarket_perps",
+          venueLabel: "Polymarket Perps",
+          isDex: true,
+          fundingInterval: "1h",
+          source: "polymarket_perps_direct",
+          fetchedAt: new Date().toISOString(),
+          stale: false,
+          degraded: false,
+          totalMarkets: markets.length,
+          stats: computePerpsStats(markets),
+          markets
+        };
+      }
+    } catch {
+      /* fall through to stale cache or graceful empty degradation */
+    }
+
+    if (perpsCache.data && Array.isArray(perpsCache.data.markets) && perpsCache.data.markets.length > 0) {
+      return {
+        ...perpsCache.data,
+        stale: true,
+        degraded: true,
+        warning: "Serving cached Polymarket Perps snapshot while upstream refreshes."
+      };
+    }
+
+    return {
+      ok: true,
+      venue: "polymarket_perps",
+      venueLabel: "Polymarket Perps",
+      isDex: true,
+      fundingInterval: "1h",
+      source: "degraded",
+      fetchedAt: new Date().toISOString(),
+      stale: true,
+      degraded: true,
+      warning: "Polymarket Perps upstream temporarily unavailable.",
+      totalMarkets: 0,
+      stats: computePerpsStats([]),
+      markets: []
+    };
+  };
+
+  if (!useCache) return run();
+  perpsCache.promise = run()
+    .then((data) => {
+      if (Array.isArray(data.markets) && data.markets.length > 0) {
+        perpsCache = { at: Date.now(), data, promise: null };
+      } else {
+        perpsCache.promise = null;
+      }
+      return data;
+    })
+    .catch((error) => {
+      perpsCache.promise = null;
+      throw error;
+    });
+  return perpsCache.promise;
+}
+
+async function handlePerps(request, env) {
+  const url = new URL(request.url);
+  const category = url.searchParams.get("category") || "all";
+  const rawSort = String(url.searchParams.get("sort") || "apr").trim().toLowerCase();
+  if (rawSort && rawSort !== "apr" && rawSort !== "oi") {
+    return errorResponse(400, "invalid_sort", "sort must be apr or oi.");
+  }
+  const symbol = url.searchParams.get("symbol") || "";
+  const limit = intParam(url.searchParams.get("limit"), 100, 1, 200);
+  const data = await loadPolymarketPerps(env, { useCache: true });
+  const payload = filterAndSortPerps(data, { category, sort: rawSort || "apr", symbol, limit });
+  return jsonResponse(payload, 200, { "cache-control": "public, max-age=30" });
 }
 
 /* ------------------------------------------------------------------ */
@@ -5132,6 +5492,46 @@ const MCP_TOOLS = [
       required: ["address"],
       additionalProperties: false
     }
+  },
+  {
+    name: "sharp_perps_funding",
+    description:
+      "Free live Polymarket Perpetuals (89 markets) funding rates (1h & annualized APR), mark/index price, Open Interest (USD), and Long/Short trader counts across Pre-IPO, GPU & Commodity, Equities, Indices, and Crypto.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          enum: ["all", "pre_ipo", "commodity", "equity", "crypto", "index"],
+          default: "all",
+          description: "Filter Polymarket Perps by category."
+        },
+        sort: {
+          type: "string",
+          enum: ["apr", "oi"],
+          default: "apr",
+          description: "Sort by absolute annualized funding APR (apr) or Open Interest USD (oi)."
+        },
+        symbol: {
+          type: "string",
+          description: "Optional symbol substring filter (e.g. H100, OPENAI, BTC, NVDA)."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          default: 25,
+          description: "Maximum Polymarket Perps markets to return (1-100)."
+        }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
@@ -5203,7 +5603,7 @@ async function mcpHandle(message, request, env) {
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: SERVICE, version: VERSION },
       instructions:
-        "Sharp exposes Polymarket whale prints (sharp_scan_whales), multi-wallet clusters (sharp_scan_clusters), top weekly whales leaderboard (sharp_top_whales), live wallet position mirroring (sharp_mirror_wallet), UMA OracleWatch disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 order payloads with Sharp builderCode (sharp_build_clob_v2_order). Legacy get_sharp_signals, get_uma_disputes, and get_pro_signals remain supported."
+        "Sharp exposes Polymarket whale prints (sharp_scan_whales), multi-wallet clusters (sharp_scan_clusters), top weekly whales leaderboard (sharp_top_whales), live wallet position mirroring (sharp_mirror_wallet), UMA OracleWatch disputes (sharp_scan_uma_disputes), Polymarket Perpetuals 89-market funding & OI (sharp_perps_funding), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 order payloads with Sharp builderCode (sharp_build_clob_v2_order). Legacy get_sharp_signals, get_uma_disputes, and get_pro_signals remain supported."
     });
   }
   if (method === "ping") return mcpOk(id, {});
@@ -5222,10 +5622,28 @@ async function mcpHandle(message, request, env) {
       "sharp_orderbook_sizing",
       "sharp_build_clob_v2_order",
       "sharp_top_whales",
-      "sharp_mirror_wallet"
+      "sharp_mirror_wallet",
+      "sharp_perps_funding"
     ];
     if (!allowedTools.includes(name)) {
       return mcpErr(id, -32602, `Unknown tool: ${String(name)}`);
+    }
+
+    if (name === "sharp_perps_funding") {
+      const category = normalizePerpsCategory(args.category || "all");
+      const allowedCats = ["all", "pre_ipo", "commodity", "equity", "crypto", "index"];
+      if (!allowedCats.includes(category)) {
+        return mcpErr(id, -32602, "category must be one of: all, pre_ipo, commodity, equity, crypto, index.");
+      }
+      const sort = String(args.sort || "apr").trim().toLowerCase();
+      if (!["apr", "oi"].includes(sort)) {
+        return mcpErr(id, -32602, "sort must be apr or oi.");
+      }
+      const symbol = typeof args.symbol === "string" ? args.symbol.trim() : "";
+      const limit = intParam(args.limit, 25, 1, 100);
+      const data = await loadPolymarketPerps(env, { useCache: true });
+      const filtered = filterAndSortPerps(data, { category, sort, symbol, limit });
+      return mcpOk(id, mcpToolResult({ tier: "free", ...filtered }));
     }
 
     if (name === "sharp_top_whales") {
@@ -5625,6 +6043,21 @@ const OPENAPI = {
         }
       }
     },
+    "/api/perps": {
+      get: {
+        summary: "Polymarket Perps (89 markets) live 1h & annualized funding APR, mark price, OI USD, and L/S trader counts",
+        parameters: [
+          { name: "category", in: "query", schema: { type: "string", enum: ["all", "pre_ipo", "commodity", "equity", "crypto", "index"] } },
+          { name: "sort", in: "query", schema: { type: "string", enum: ["apr", "oi"] } },
+          { name: "symbol", in: "query", schema: { type: "string" } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 200 } }
+        ],
+        responses: {
+          "200": { description: "Polymarket Perps funding & Open Interest feed" },
+          "400": { description: "Invalid sort parameter" }
+        }
+      }
+    },
     "/api/pro/signals": {
       get: {
         summary: "Pro signals",
@@ -5913,13 +6346,15 @@ const LLMS_TXT = [
   `- GET ${BASE_URL}/api/disputes — OracleWatch UMA disputes/proposals; free top 8 + full summary, Pro up to 50 with ?status=all|disputed|proposed&min_volume=&min_spread=&format=csv`,
   `- GET ${BASE_URL}/api/leaderboard/whales — Top 15 weekly profitable Polymarket whales (Data API v2 leaderboard)`,
   `- GET ${BASE_URL}/api/wallet/mirror?address=0x... — Live open Polymarket positions for any 0x wallet with 1-click CLOB V2 mirror params`,
+  `- GET ${BASE_URL}/api/perps — Live Polymarket Perpetuals (89 markets) funding rates (1h & annualized APR), mark price, OI USD, and L/S trader counts (?category=&sort=apr|oi&symbol=&limit=)`,
+  `- GET ${BASE_URL}/perps — Server-rendered SEO directory for Polymarket Perps (89 markets) Top 25 by |APR| and OI`,
   `- GET ${BASE_URL}/.well-known/x402 — x402 v2+v1 discovery for pay-per-call agent access`,
   `- GET ${BASE_URL}/api/x402/whales — x402 pay-per-call full Pro whale clusters + UMA OracleWatch disputes dataset ($0.01 USDC on Base or Solana)`,
   `- GET/POST/DELETE ${BASE_URL}/api/pro/alerts — Pro real-time Discord Webhook & Telegram push alerts (*/2 * * * * cron)`,
   `- POST ${BASE_URL}/api/pro/alerts/test — send a live formatted test alert to registered destination`,
   `- POST ${BASE_URL}/api/checkout — create a stateless HMAC-signed checkout intent with an exact 6-decimal USDC amount (0 KV writes)`,
   `- POST ${BASE_URL}/api/activate — verify the exact bound Base or Solana USDC transfer using checkoutToken + txHash and return a signed key`,
-  `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (10 tools: get_sharp_signals, get_uma_disputes, get_pro_signals, sharp_scan_whales, sharp_scan_clusters, sharp_scan_uma_disputes, sharp_orderbook_sizing, sharp_build_clob_v2_order, sharp_top_whales, sharp_mirror_wallet)`,
+  `- POST ${BASE_URL}/mcp — MCP JSON-RPC server (11 tools: get_sharp_signals, get_uma_disputes, get_pro_signals, sharp_scan_whales, sharp_scan_clusters, sharp_scan_uma_disputes, sharp_orderbook_sizing, sharp_build_clob_v2_order, sharp_top_whales, sharp_mirror_wallet, sharp_perps_funding)`,
   `- GET ${BASE_URL}/openapi.json — OpenAPI 3.1`,
   "",
   "## OracleWatch metrics",
@@ -5991,7 +6426,7 @@ const SERVER_JSON = {
   $schema: "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   name: "io.github.adityawirawan002/sharp",
   description:
-    "Polymarket whale, cluster & UMA oracle dispute radar API, MCP, and push alerts (USDC).",
+    "Polymarket whale, Copy Whales, UMA oracle disputes & Perps (89) API, MCP & alerts (USDC).",
   version: VERSION,
   websiteUrl: BASE_URL,
   remotes: [{ type: "streamable-http", url: `${BASE_URL}/mcp` }]
@@ -6133,6 +6568,7 @@ function renderSeoShell({
       <a href="/"${activeNav === "home" ? ' class="active"' : ""}>Live Feed</a>
       <a href="/copy-whales"${activeNav === "copy-whales" ? ' class="active"' : ""}>Copy Whales</a>
       <a href="/uma-disputes"${activeNav === "uma-disputes" ? ' class="active"' : ""}>UMA Disputes</a>
+      <a href="/perps"${activeNav === "perps" ? ' class="active"' : ""}>Perps (89)</a>
       <a href="/tma">Telegram Mini App</a>
       <a href="/llms.txt">API &amp; MCP</a>
     </nav>
@@ -6145,6 +6581,7 @@ function renderSeoShell({
         <a href="/">Dashboard</a>
         <a href="/copy-whales">Top Whales</a>
         <a href="/uma-disputes">UMA Disputes</a>
+        <a href="/perps">Perps (89)</a>
         <a href="/sitemap.xml">Sitemap</a>
         <a href="https://route.monis.dpdns.org/" rel="noopener">AgentRoute Bridge</a>
       </span>
@@ -6521,12 +6958,158 @@ function renderWhaleInvalidPage(rawSegment, baseUrl = BASE_URL) {
   });
 }
 
+function formatPerpPrice(price) {
+  const n = Number(price || 0);
+  if (!Number.isFinite(n) || n <= 0) return "$0.00";
+  if (n >= 1000) return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (n >= 1) return `$${n.toFixed(3)}`;
+  return `$${n.toFixed(4)}`;
+}
+
+function formatSignedPct(n, decimals = 2) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num)) return "0.00%";
+  return `${num > 0 ? "+" : ""}${num.toFixed(decimals)}%`;
+}
+
+function renderPerpsRowsHtml(markets) {
+  if (!Array.isArray(markets) || !markets.length) {
+    return `<tr><td colspan="7" class="muted">Polymarket Perps upstream is refreshing. Open the live dashboard or query via CLI.</td></tr>`;
+  }
+  return markets
+    .map((m) => {
+      const apr = Number(m.fundingAprPct || 0);
+      const rate1hPct = Number(m.fundingRate1h || 0) * 100;
+      const aprClass = apr > 0 ? "pos" : apr < 0 ? "neg" : "";
+      const sym = escHtml(m.displaySymbol || m.symbol || "PERP");
+      const catLabel = escHtml(perpsCategoryLabel(m.category));
+      const lev = Number(m.maxLeverage || 0) > 0 ? ` · ${Number(m.maxLeverage)}x` : "";
+      return `<tr>
+        <td class="mono"><strong>${sym}</strong><div class="muted" style="font-size:11px">${escHtml(m.baseAsset || "")}${escHtml(lev)}</div></td>
+        <td><span class="badge outcome">${catLabel}</span></td>
+        <td class="mono">${escHtml(formatPerpPrice(m.markPrice))}</td>
+        <td class="mono">${escHtml(formatUsd(Math.max(0, Number(m.oiUsd || 0))))}</td>
+        <td class="mono"><span class="pos">${Number(m.longCount || 0)}L</span> / <span class="neg">${Number(m.shortCount || 0)}S</span></td>
+        <td class="mono ${aprClass}">${escHtml(formatSignedPct(rate1hPct, 4))}</td>
+        <td class="mono"><strong class="${aprClass}">${escHtml(formatSignedPct(apr, 2))}</strong></td>
+      </tr>`;
+    })
+    .join("\n");
+}
+
+function renderPerpsPage(perpsData, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const byApr = filterAndSortPerps(perpsData, { sort: "apr", limit: 25 });
+  const byOi = filterAndSortPerps(perpsData, { sort: "oi", limit: 25 });
+  const stats = byApr.stats || computePerpsStats(perpsData?.markets || []);
+  const totalCount = Number(stats.totalMarkets || byApr.totalMarkets || 0);
+  const canonical = `${base}/perps`;
+  const title = `Polymarket Perps Funding Rates & Open Interest (${totalCount || 89} Markets) | Sharp Radar`;
+  const description =
+    "Live Polymarket Perpetuals (89 markets) 1h & annualized funding APR, Open Interest (USD), and Long/Short trader counts across Pre-IPO, GPU & Commodity, Equities, and Crypto.";
+
+  const warningBanner = perpsData?.warning
+    ? `<div class="notice">${escHtml(perpsData.warning)}</div>`
+    : "";
+
+  const topAprText = stats.topAbsAprSymbol
+    ? `${stats.topAbsAprSymbol} (${formatSignedPct(stats.topAbsAprPct, 1)})`
+    : "—";
+
+  const bodyHtml = `
+    <span class="eyebrow">Polymarket Perpetuals · 1h Funding &amp; Open Interest</span>
+    <h1>Polymarket Perps (${totalCount || 89} Live Markets)</h1>
+    <p class="lede">Real-time 1-hour and annualized funding APR, mark price, Open Interest (USD), and Long/Short trader positioning across Pre-IPO (OpenAI, SpaceX, Anthropic), GPU &amp; Commodity (H100, B300, Gold), Equities, Indices, and Crypto perpetuals.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="/?tab=perps">🔥 Open Interactive Perps Terminal</a>
+      <a class="btn" href="/copy-whales">🐋 Copy Whales</a>
+      <a class="btn" href="/uma-disputes">⚖️ UMA Disputes</a>
+      <a class="btn" href="${escHtml(FUNDING_PERPS_PAGE_URL)}" target="_blank" rel="noopener">📊 Perps Funding Radar ↗</a>
+    </div>
+    <div class="cli">
+      <code>npx @moni73/sharp-poly-cli perps</code>
+      <span>Terminal / Agent CLI</span>
+    </div>
+    ${warningBanner}
+    <section class="kpis" aria-label="Polymarket Perps summary">
+      <div class="kpi"><b>${totalCount}</b><span>Live Perp Markets</span></div>
+      <div class="kpi"><b>${escHtml(formatUsd(Math.max(0, Number(stats.totalOiUsd || 0))))}</b><span>Total Open Interest</span></div>
+      <div class="kpi"><b><span class="pos">${Number(stats.totalLongCount || 0).toLocaleString("en-US")}L</span> / <span class="neg">${Number(stats.totalShortCount || 0).toLocaleString("en-US")}S</span></b><span>Active L/S Traders</span></div>
+      <div class="kpi"><b class="${Number(stats.topAbsAprPct || 0) >= 0 ? "pos" : "neg"}">${escHtml(topAprText)}</b><span>Top |Funding APR|</span></div>
+    </section>
+    <h2 style="margin:24px 0 12px;font-size:20px">Top 25 Polymarket Perps by |Funding APR|</h2>
+    <section class="card" style="margin-bottom:28px">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Category</th>
+              <th>Mark Price</th>
+              <th>OI USD</th>
+              <th>L/S Traders</th>
+              <th>1h Funding</th>
+              <th>Annualized APR</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${renderPerpsRowsHtml(byApr.markets)}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <h2 style="margin:24px 0 12px;font-size:20px">Top 25 Polymarket Perps by Open Interest (OI USD)</h2>
+    <section class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Category</th>
+              <th>Mark Price</th>
+              <th>OI USD</th>
+              <th>L/S Traders</th>
+              <th>1h Funding</th>
+              <th>Annualized APR</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${renderPerpsRowsHtml(byOi.markets)}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: "Sharp Radar — Polymarket Perps Funding & Open Interest",
+    applicationCategory: "FinanceApplication",
+    operatingSystem: "Web",
+    url: canonical,
+    description,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" }
+  };
+
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "website",
+    jsonLd,
+    activeNav: "perps",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
 async function buildDynamicSitemapXml(env = {}, baseUrl = BASE_URL) {
   const base = String(env.PUBLIC_BASE_URL || baseUrl || BASE_URL).replace(/\/+$/, "");
   const entries = [
     { loc: `${base}/`, changefreq: "hourly", priority: "1.0" },
     { loc: `${base}/copy-whales`, changefreq: "hourly", priority: "0.9" },
     { loc: `${base}/uma-disputes`, changefreq: "hourly", priority: "0.9" },
+    { loc: `${base}/perps`, changefreq: "hourly", priority: "0.9" },
     { loc: `${base}/tma`, changefreq: "daily", priority: "0.7" }
   ];
   const seen = new Set();
@@ -7282,7 +7865,10 @@ function tgStartKeyboard(baseUrl, isPrivate) {
         { text: "🏆 Top Whales", callback_data: "top" },
         { text: "🎯 Clusters", callback_data: "clusters" }
       ],
-      [{ text: "➕ Add to Group", url: `https://t.me/${TG_BOT_USERNAME}?startgroup=true` }]
+      [
+        { text: "➕ Add to Group", url: `https://t.me/${TG_BOT_USERNAME}?startgroup=true` },
+        { text: "🔥 Perps (89)", callback_data: "perps" }
+      ]
     ]
   };
 }
@@ -7292,7 +7878,7 @@ function tgStartText(env) {
   return [
     "⚡ <b>Sharp · Polymarket Radar</b>",
     "",
-    "Live Polymarket whale prints, multi-wallet convergence clusters, UMA Optimistic Oracle disputes, and non-custodial CLOB V2 Quick Trade.",
+    "Live Polymarket whale prints, multi-wallet convergence clusters, Copy Whales, UMA Optimistic Oracle disputes, Polymarket Perps (89), and non-custodial CLOB V2 Quick Trade.",
     "",
     "<b>Commands</b>",
     "• /whales — Top 5 live whale prints",
@@ -7300,6 +7886,7 @@ function tgStartText(env) {
     "• /mirror <code>0x...</code> — Inspect &amp; mirror any wallet's live open positions",
     "• /clusters — Top 3 multi-wallet convergence signals",
     "• /uma — Active UMA Optimistic Oracle disputes",
+    "• /perps — Top 5 Polymarket Perps (89 markets) by |Funding APR|",
     "• /help — Show commands &amp; Quick Trade launcher",
     "",
     `<i>Non-custodial CLOB V2 routing (${cfg.takerFeeBps} bps taker / ${cfg.makerFeeBps} bps maker). Wallet signs locally; Sharp never holds keys.</i>`
@@ -7416,7 +8003,51 @@ function formatTgMirrorHtml(mirror) {
   return lines.join("\n");
 }
 
+function formatTgPerpsHtml(perpsView) {
+  const list = (perpsView?.markets || []).slice(0, 5);
+  const totalMarkets = Number(perpsView?.totalMarkets || list.length || 0);
+  const totalOi = formatUsd(Number(perpsView?.stats?.totalOiUsd || 0));
+  if (!list.length) {
+    return "🔥 <b>Polymarket Perps Funding Radar</b>\n\nPolymarket Perps feed is refreshing. Tap Refresh in a moment.";
+  }
+  const lines = [
+    `🔥 <b>Top 5 Polymarket Perps by |Funding APR|</b> (${totalMarkets} markets · OI ${totalOi})`,
+    ""
+  ];
+  list.forEach((m, i) => {
+    const sym = escapeHtml(String(m.displaySymbol || m.symbol || "PERP"));
+    const cat = escapeHtml(perpsCategoryLabel(m.category));
+    const apr = formatSignedPct(Number(m.fundingAprPct || 0), 2);
+    const rate1h = formatSignedPct(Number(m.fundingRate1h || 0) * 100, 4);
+    const px = escapeHtml(formatPerpPrice(m.markPrice));
+    const oi = formatUsd(Number(m.oiUsd || 0));
+    lines.push(
+      `${i + 1}. <b>${sym}</b> (${cat}) · APR <b>${escapeHtml(apr)}</b> (1h <code>${escapeHtml(rate1h)}</code>)\n   Mark <code>${px}</code> · OI <b>${oi}</b> · ${Number(m.longCount || 0)}L/${Number(m.shortCount || 0)}S`
+    );
+  });
+  return lines.join("\n");
+}
+
 async function buildTgView(action, env, baseUrl, isPrivate, arg = "") {
+  if (action === "perps") {
+    const raw = await loadPolymarketPerps(env, { useCache: true });
+    const view = filterAndSortPerps(raw, { sort: "apr", limit: 5 });
+    return {
+      text: formatTgPerpsHtml(view),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            tgOpenButton("⚡ Open Perps & Quick Trade", baseUrl, isPrivate, "?tab=perps"),
+            { text: "🔄 Refresh", callback_data: "perps" }
+          ],
+          [
+            { text: "🐋 Live Whales", callback_data: "whales" },
+            { text: "⚖️ UMA Disputes", callback_data: "uma" }
+          ]
+        ]
+      }
+    };
+  }
   if (action === "top") {
     const lb = await loadWhaleLeaderboard(env, { timePeriod: "week", limit: 10, sortBy: "PNL" });
     const top3Btns = (lb.whales || []).slice(0, 3).map((w) => ({
@@ -7622,7 +8253,7 @@ async function handleTgWebhook(request, env) {
       if (data.startsWith("mirror:")) {
         action = "mirror";
         arg = rawData.slice(7).trim();
-      } else if (["whales", "clusters", "uma", "top"].includes(data)) {
+      } else if (["whales", "clusters", "uma", "top", "perps"].includes(data)) {
         action = data;
       }
       const chat = cb.message?.chat;
@@ -7667,6 +8298,7 @@ async function handleTgWebhook(request, env) {
       else if (cmd === "whales") action = "whales";
       else if (cmd === "clusters") action = "clusters";
       else if (cmd === "uma") action = "uma";
+      else if (cmd === "perps") action = "perps";
       else if (cmd === "top" || cmd === "leaderboard") action = "top";
       else if (cmd === "mirror") {
         action = "mirror";
@@ -7757,6 +8389,28 @@ export async function fetch(request, env = {}, ctx = {}) {
       });
     }
 
+    if (path === "/perps") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for Polymarket Perps.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let perps;
+      try {
+        perps = await loadPolymarketPerps(env, { useCache: true });
+      } catch (err) {
+        perps = {
+          ok: true,
+          markets: [],
+          stats: computePerpsStats([]),
+          warning: err?.message || "Polymarket Perps upstream temporarily unavailable."
+        };
+      }
+      return new Response(renderPerpsPage(perps, baseUrl), {
+        status: 200,
+        headers: { ...HTML_HEADERS, "cache-control": "public, max-age=60" }
+      });
+    }
+
     if (path === "/whale" || path.startsWith("/whale/")) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return errorResponse(405, "method_not_allowed", "Use GET for whale profiles.");
@@ -7805,6 +8459,8 @@ export async function fetch(request, env = {}, ctx = {}) {
           freeSignals: "/api/signals",
           proSignals: "/api/pro/signals",
           disputes: "/api/disputes",
+          perps: "/api/perps",
+          perpsPage: "/perps",
           whaleLeaderboard: "/api/leaderboard/whales",
           walletMirror: "/api/wallet/mirror",
           builderConfig: "/api/builder/config",
@@ -7887,6 +8543,13 @@ export async function fetch(request, env = {}, ctx = {}) {
         return errorResponse(405, "method_not_allowed", "Use GET for UMA disputes.");
       }
       return await handleDisputes(request, env);
+    }
+
+    if (path === "/api/perps") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for Polymarket Perps.");
+      }
+      return await handlePerps(request, env);
     }
 
     if (path === "/api/leaderboard/whales") {
@@ -8068,7 +8731,8 @@ export async function fetch(request, env = {}, ctx = {}) {
         endpoints: { mcp: "https://sharp.monis.dpdns.org/mcp", x402: "https://sharp.monis.dpdns.org/.well-known/x402" },
         skills: [
           { id: "whale-clusters", name: "Polymarket Whale Clusters", description: "Detect coordinated smart-money wallets entering binary markets." },
-          { id: "uma-disputes", name: "UMA OracleWatch Disputes", description: "Track live Optimistic Oracle proposals and 2-hour challenge windows." }
+          { id: "uma-disputes", name: "UMA OracleWatch Disputes", description: "Track live Optimistic Oracle proposals and 2-hour challenge windows." },
+          { id: "polymarket-perps", name: "Polymarket Perps Funding", description: "Track 89 Polymarket Perpetuals markets by 1h/annualized funding APR, mark price, OI USD, and L/S traders." }
         ]
       }, 200, { "cache-control": "public, max-age=300" });
     }
