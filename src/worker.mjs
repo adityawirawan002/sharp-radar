@@ -117,8 +117,50 @@ const HTML_HEADERS = {
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-frame-options": "DENY",
   "content-security-policy":
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://clob.polymarket.com https://gamma-api.polymarket.com https://data-api.polymarket.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 };
+
+const TMA_HTML_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "public, max-age=60",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "content-security-policy":
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://telegram.org; img-src 'self' data:; connect-src 'self' https://clob.polymarket.com https://gamma-api.polymarket.com https://data-api.polymarket.com; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+};
+
+const POLY_CLOB_URL = "https://clob.polymarket.com";
+const POLY_ZERO_BYTES32 =
+  "0x0000000000000000000000000000000000000000000000000000000000000000";
+const POLY_BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+const POLY_EXCHANGES = Object.freeze({
+  v2: Object.freeze({
+    version: "3",
+    verifyingContract: "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+  }),
+  ctf: Object.freeze({
+    version: "2",
+    verifyingContract: "0xE111180000d2663C0091e4f400237545B87B996B"
+  }),
+  ctfNegRisk: Object.freeze({
+    version: "2",
+    verifyingContract: "0xe2222d279d744050d28e00520010520000310F59"
+  })
+});
+const BUILDER_SIGN_ALLOWED_PREFIXES = [
+  "/submit",
+  "/execute",
+  "/order",
+  "/orders",
+  "/builder",
+  "/relay",
+  "/deploy",
+  "/approve",
+  "/nonce",
+  "/transaction"
+];
+const BUILDER_SIGN_RATE_LIMIT = 60;
+const BUILDER_SIGN_WINDOW_SECONDS = 60;
 
 /* ------------------------------------------------------------------ */
 /* Small utilities                                                     */
@@ -796,6 +838,9 @@ function addMarket(map, market) {
     endDate: market.endDate || market.endDateIso || "",
     outcomes: parseList(market.outcomes),
     outcomePrices: parseList(market.outcomePrices),
+    clobTokenIds: parseList(market.clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean),
+    positionIds: parseList(market.positionIds).map((v) => String(v || "").trim()).filter(Boolean),
+    negRisk: Boolean(market.negRisk || market.enableNegRisk),
     active: market.active !== false,
     closed: market.closed === true
   });
@@ -1046,7 +1091,10 @@ function marketBlock(market, fallback) {
       volume24hrUsd: market.volume24hr ? round2(market.volume24hr) : null,
       endDate: market.endDate || null,
       outcomes: market.outcomes,
-      outcomePrices: market.outcomePrices
+      outcomePrices: market.outcomePrices,
+      clobTokenIds: market.clobTokenIds || [],
+      positionIds: market.positionIds || [],
+      negRisk: Boolean(market.negRisk)
     };
   }
   return {
@@ -1056,7 +1104,10 @@ function marketBlock(market, fallback) {
     volume24hrUsd: null,
     endDate: null,
     outcomes: [],
-    outcomePrices: []
+    outcomePrices: [],
+    clobTokenIds: [],
+    positionIds: [],
+    negRisk: false
   };
 }
 
@@ -1088,6 +1139,7 @@ function makeTradeSignal(trade, markets, now) {
     id: `trade:${trade.tx || `${trade.conditionId}:${trade.ts}:${trade.wallet}`}:${trade.outcome}:${trade.side}:${trade.wallet}:${trade.ts}:${trade.size}`,
     kind: "trade",
     conditionId: trade.conditionId,
+    tokenId: trade.tokenId || null,
     question: marketInfo.question,
     slug: marketInfo.slug,
     market: marketInfo,
@@ -1161,6 +1213,7 @@ function makeClusterSignal(group, cluster, markets, now) {
     id: `cluster:${group.conditionId}:${group.outcome}:${group.side}:${cluster.firstTs}`,
     kind: "cluster",
     conditionId: group.conditionId,
+    tokenId: cluster.trades[0]?.tokenId || null,
     question: marketInfo.question,
     slug: marketInfo.slug,
     market: marketInfo,
@@ -1549,10 +1602,14 @@ export function normalizeDisputeMarket(raw = {}, statusHint = "") {
     typeof raw.resolutionSource === "string" ? raw.resolutionSource.trim() : null;
   const umaBond = numOrNull(raw.umaBond);
   const umaReward = numOrNull(raw.umaReward);
+  const conditionId = String(raw.conditionId || "").trim().toLowerCase() || null;
+  const clobTokenIds = parseList(raw.clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean);
+  const positionIds = parseList(raw.positionIds).map((v) => String(v || "").trim()).filter(Boolean);
 
   return {
     id,
     slug,
+    conditionId,
     question: String(raw.question || "Untitled UMA market").trim(),
     status,
     umaResolutionStatus: status,
@@ -1565,6 +1622,9 @@ export function normalizeDisputeMarket(raw = {}, statusHint = "") {
     challengeSpreadPct,
     disputeScore,
     flags,
+    outcomes,
+    clobTokenIds,
+    positionIds,
     volumeUsd: round2(volume),
     liquidityUsd: round2(liquidity),
     umaBond: umaBond === null ? null : round2(umaBond),
@@ -4912,6 +4972,362 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Polymarket CLOB V2 Builder Attribution & Non-Custodial Quick-Trade  */
+/* ------------------------------------------------------------------ */
+
+function parseFeeBps(raw, fallback, max) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.min(max, Math.round(n));
+}
+
+export function getBuilderConfig(env = {}) {
+  const rawCode = String(env.POLY_BUILDER_CODE || "").trim();
+  const validCode = POLY_BYTES32_RE.test(rawCode) ? rawCode.toLowerCase() : POLY_ZERO_BYTES32;
+  const builderCodeActive = validCode !== POLY_ZERO_BYTES32;
+  const takerFeeBps = parseFeeBps(env.POLY_BUILDER_TAKER_FEE_BPS, 15, 100);
+  const makerFeeBps = parseFeeBps(env.POLY_BUILDER_MAKER_FEE_BPS, 5, 50);
+  const remoteRelayerSignerEnabled = Boolean(
+    env.POLY_BUILDER_API_KEY && env.POLY_BUILDER_SECRET && env.POLY_BUILDER_PASSPHRASE
+  );
+  const perpsAddr = String(env.POLY_BUILDER_PERPS_ADDRESS || PAY_BASE).trim();
+  return {
+    protocol: "clob-v2",
+    chainId: 137,
+    builderCode: validCode,
+    builderCodeActive,
+    takerFeeBps,
+    makerFeeBps,
+    remoteRelayerSignerEnabled,
+    perpsBuilderAddress: BASE_ADDRESS_RE.test(perpsAddr) ? perpsAddr : PAY_BASE,
+    contracts: POLY_EXCHANGES,
+    disclosure:
+      `Non-custodial Polymarket CLOB V2 order routing. Client wallet signs EIP-712 orders locally; Sharp never holds private keys or funds. Transparent builder fee: ${(takerFeeBps / 100).toFixed(2)}% taker / ${(makerFeeBps / 100).toFixed(2)}% maker (${takerFeeBps}/${makerFeeBps} bps).`
+  };
+}
+
+function b64DecodeStdOrUrl(value) {
+  const normalized = String(value || "")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const pad = normalized.length % 4 ? "=".repeat(4 - (normalized.length % 4)) : "";
+  const bin = atob(normalized + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function b64UrlEncodeWithPadding(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+export async function signPolymarketHmac(secretBase64, timestamp, method, path, bodyStr = "") {
+  const keyBytes = b64DecodeStdOrUrl(secretBase64);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const message = `${timestamp}${String(method).toUpperCase()}${path}${bodyStr}`;
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return b64UrlEncodeWithPadding(new Uint8Array(sig));
+}
+
+async function handleBuilderConfig(request, env) {
+  const cfg = getBuilderConfig(env);
+  return jsonResponse({
+    ok: true,
+    service: SERVICE,
+    version: VERSION,
+    ...cfg
+  }, 200, { "cache-control": "public, max-age=60" });
+}
+
+async function handleBuilderSign(request, env) {
+  const apiKey = String(env.POLY_BUILDER_API_KEY || "").trim();
+  const secret = String(env.POLY_BUILDER_SECRET || "").trim();
+  const passphrase = String(env.POLY_BUILDER_PASSPHRASE || "").trim();
+  if (!apiKey || !secret || !passphrase) {
+    return errorResponse(
+      503,
+      "builder_signer_unconfigured",
+      "Remote Polymarket Builder HMAC signer credentials are not configured on this Worker."
+    );
+  }
+  const requiredToken = String(env.POLY_BUILDER_SIGNING_TOKEN || "").trim();
+  if (requiredToken) {
+    const authHeader = request.headers.get("authorization") || "";
+    const supplied = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!supplied || !timingSafeEqual(new TextEncoder().encode(supplied), new TextEncoder().encode(requiredToken))) {
+      return errorResponse(401, "unauthorized", "Valid Bearer token required for builder signing.");
+    }
+  }
+  const ip = (request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "anon")
+    .split(",")[0]
+    .trim()
+    .slice(0, 64);
+  const bucket = Math.floor(nowSec() / BUILDER_SIGN_WINDOW_SECONDS);
+  const rlKey = `builder:rl:${ip}:${bucket}`;
+  const count = Number((await kvGet(env, rlKey)) || 0);
+  if (count >= BUILDER_SIGN_RATE_LIMIT) {
+    return errorResponse(429, "rate_limited", "Builder signing rate limit exceeded. Try again in 1 minute.");
+  }
+  await kvPut(env, rlKey, String(count + 1), { expirationTtl: BUILDER_SIGN_WINDOW_SECONDS * 2 });
+
+  const body = await readJson(request);
+  if (!body || typeof body !== "object") {
+    return errorResponse(400, "invalid_json", "Send JSON { method, path, body }.");
+  }
+  const method = String(body.method || "").trim().toUpperCase();
+  if (!["GET", "POST", "DELETE", "PUT"].includes(method)) {
+    return errorResponse(400, "invalid_method", "method must be GET, POST, PUT, or DELETE.");
+  }
+  const reqPath = String(body.path || "").trim();
+  if (!reqPath.startsWith("/") || reqPath.includes("..") || reqPath.length > 256) {
+    return errorResponse(400, "invalid_path", "path must be a valid Polymarket API path starting with '/'.");
+  }
+  const allowed = BUILDER_SIGN_ALLOWED_PREFIXES.some((prefix) => reqPath.startsWith(prefix));
+  if (!allowed) {
+    return errorResponse(403, "disallowed_path", "Path is not permitted for builder HMAC signing.");
+  }
+  const bodyStr =
+    body.body === undefined || body.body === null
+      ? ""
+      : typeof body.body === "string"
+        ? body.body
+        : JSON.stringify(body.body);
+  if (bodyStr.length > 32768) {
+    return errorResponse(413, "payload_too_large", "body exceeds 32 KiB limit.");
+  }
+  const timestamp = String(nowSec());
+  const signature = await signPolymarketHmac(secret, timestamp, method, reqPath, bodyStr);
+  return jsonResponse({
+    POLY_BUILDER_API_KEY: apiKey,
+    POLY_BUILDER_PASSPHRASE: passphrase,
+    POLY_BUILDER_SIGNATURE: signature,
+    POLY_BUILDER_TIMESTAMP: timestamp
+  }, 200, { "cache-control": "no-store" });
+}
+
+function resolveExchangeDomain(book) {
+  if (book && String(book.version || "").toLowerCase() === "v2") {
+    return {
+      marketVersion: "v2",
+      domain: {
+        name: "Polymarket CTF Exchange",
+        version: POLY_EXCHANGES.v2.version,
+        chainId: 137,
+        verifyingContract: POLY_EXCHANGES.v2.verifyingContract
+      }
+    };
+  }
+  const negRisk = Boolean(book?.neg_risk);
+  const target = negRisk ? POLY_EXCHANGES.ctfNegRisk : POLY_EXCHANGES.ctf;
+  return {
+    marketVersion: "ctf",
+    domain: {
+      name: "Polymarket CTF Exchange",
+      version: target.version,
+      chainId: 137,
+      verifyingContract: target.verifyingContract
+    }
+  };
+}
+
+async function handleTradeContext(request, env, { fetchImpl = globalThis.fetch } = {}) {
+  const url = new URL(request.url);
+  let tokenId = (url.searchParams.get("tokenId") || url.searchParams.get("assetId") || "").trim();
+  const conditionId = (url.searchParams.get("conditionId") || "").trim();
+  const slug = (url.searchParams.get("slug") || "").trim();
+  const outcomeHint = (url.searchParams.get("outcome") || "Yes").trim();
+
+  let market = null;
+  if (!tokenId && (conditionId || slug)) {
+    const gUrl = new URL(GAMMA_URL);
+    if (conditionId) gUrl.searchParams.set("condition_ids", conditionId);
+    else gUrl.searchParams.set("slug", slug);
+    gUrl.searchParams.set("limit", "1");
+    const res = await fetchImpl(gUrl.toString(), {
+      headers: { "user-agent": USER_AGENT, accept: "application/json" }
+    });
+    if (res.ok) {
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length) {
+        market = rows[0];
+        const outcomes = parseList(market.outcomes).map((v) => String(v || ""));
+        const posIds = parseList(market.positionIds).map((v) => String(v || "").trim()).filter(Boolean);
+        const clobIds = parseList(market.clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean);
+        const ids = posIds.length ? posIds : clobIds;
+        let idx = outcomes.findIndex((o) => o.toLowerCase() === outcomeHint.toLowerCase());
+        if (idx < 0) idx = 0;
+        tokenId = ids[idx] || ids[0] || "";
+      }
+    }
+  }
+
+  if (!tokenId || !/^\d{1,90}$/.test(tokenId)) {
+    return errorResponse(
+      400,
+      "missing_token_id",
+      "Could not resolve a numeric Polymarket outcome tokenId/positionId. Pass tokenId, conditionId, or slug."
+    );
+  }
+
+  const bookUrl = `${POLY_CLOB_URL}/book?token_id=${encodeURIComponent(tokenId)}`;
+  const bookRes = await fetchImpl(bookUrl, {
+    headers: { "user-agent": USER_AGENT, accept: "application/json" }
+  });
+  if (!bookRes.ok) {
+    return errorResponse(502, "clob_book_error", `Polymarket CLOB orderbook returned HTTP ${bookRes.status}.`);
+  }
+  const book = await bookRes.json();
+  const bids = Array.isArray(book.bids)
+    ? book.bids
+        .map((b) => ({ price: toNum(b.price), size: toNum(b.size) }))
+        .filter((b) => b.price > 0 && b.size > 0)
+        .sort((a, b) => b.price - a.price)
+    : [];
+  const asks = Array.isArray(book.asks)
+    ? book.asks
+        .map((a) => ({ price: toNum(a.price), size: toNum(a.size) }))
+        .filter((a) => a.price > 0 && a.size > 0)
+        .sort((a, b) => a.price - b.price)
+    : [];
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
+  const midpoint = bestBid !== null && bestAsk !== null ? round4((bestBid + bestAsk) / 2) : bestAsk ?? bestBid;
+  const spread = bestBid !== null && bestAsk !== null ? round4(Math.max(0, bestAsk - bestBid)) : null;
+  const bidDepthUsd = round2(bids.slice(0, 10).reduce((acc, b) => acc + b.price * b.size, 0));
+  const askDepthUsd = round2(asks.slice(0, 10).reduce((acc, a) => acc + a.price * a.size, 0));
+  const { marketVersion, domain } = resolveExchangeDomain(book);
+  const builder = getBuilderConfig(env);
+
+  return jsonResponse({
+    ok: true,
+    assetId: String(book.asset_id || tokenId),
+    marketVersion,
+    negRisk: Boolean(book.neg_risk),
+    tickSize: String(book.tick_size || "0.01"),
+    minOrderSize: String(book.min_order_size || "5"),
+    bestBid,
+    bestAsk,
+    midpoint,
+    spread,
+    bidDepthUsd,
+    askDepthUsd,
+    bids: bids.slice(0, 8),
+    asks: asks.slice(0, 8),
+    domain,
+    market: market
+      ? {
+          question: String(market.question || ""),
+          slug: String(market.slug || ""),
+          outcomes: parseList(market.outcomes),
+          clobTokenIds: parseList(market.clobTokenIds),
+          positionIds: parseList(market.positionIds)
+        }
+      : null,
+    builder
+  }, 200, { "cache-control": "no-store" });
+}
+
+async function handleTradeAuth(request, env, { fetchImpl = globalThis.fetch } = {}) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object") {
+    return errorResponse(400, "invalid_json", "Send JSON { address, signature, timestamp, nonce }.");
+  }
+  const address = String(body.address || "").trim();
+  const signature = String(body.signature || "").trim();
+  const timestamp = String(body.timestamp || "").trim();
+  const nonce = String(body.nonce ?? "0").trim();
+  if (!BASE_ADDRESS_RE.test(address) || !/^0x[0-9a-fA-F]{128,132}$/.test(signature) || !/^\d{9,13}$/.test(timestamp)) {
+    return errorResponse(400, "invalid_l1_auth", "Valid Polygon address, EIP-712 ClobAuth signature, and timestamp required.");
+  }
+  const l1Headers = {
+    POLY_ADDRESS: address,
+    POLY_SIGNATURE: signature,
+    POLY_TIMESTAMP: timestamp,
+    POLY_NONCE: nonce,
+    "user-agent": USER_AGENT,
+    accept: "application/json"
+  };
+  let upstream = await fetchImpl(`${POLY_CLOB_URL}/auth/derive-api-key`, {
+    method: "GET",
+    headers: l1Headers
+  });
+  if (!upstream.ok && (upstream.status === 400 || upstream.status === 404)) {
+    upstream = await fetchImpl(`${POLY_CLOB_URL}/auth/api-key`, {
+      method: "POST",
+      headers: l1Headers
+    });
+  }
+  const text = await upstream.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = { raw: text.slice(0, 300) };
+  }
+  if (!upstream.ok) {
+    return errorResponse(upstream.status, "clob_auth_failed", parsed?.error || `Polymarket auth failed (HTTP ${upstream.status}).`, parsed);
+  }
+  return jsonResponse({ ok: true, credentials: parsed }, 200, { "cache-control": "no-store" });
+}
+
+async function handleTradeSubmit(request, env, { fetchImpl = globalThis.fetch } = {}) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || !body.payload || typeof body.payload !== "object") {
+    return errorResponse(400, "invalid_json", "Send JSON { headers: { POLY_* }, payload: { order, orderType, owner } }.");
+  }
+  const h = body.headers || {};
+  const required = ["POLY_ADDRESS", "POLY_SIGNATURE", "POLY_TIMESTAMP", "POLY_API_KEY", "POLY_PASSPHRASE"];
+  for (const k of required) {
+    if (!String(h[k] || "").trim()) {
+      return errorResponse(400, "missing_l2_header", `Missing required CLOB L2 header: ${k}.`);
+    }
+  }
+  const order = body.payload.order || {};
+  if (!order.signature || !order.tokenId || !order.maker || !order.signer) {
+    return errorResponse(400, "invalid_order", "Signed CLOB V2 order must include maker, signer, tokenId, and signature.");
+  }
+  const wireBody = typeof body.rawBody === "string" ? body.rawBody : JSON.stringify(body.payload);
+  const upstream = await fetchImpl(`${POLY_CLOB_URL}/order`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      "user-agent": USER_AGENT,
+      POLY_ADDRESS: String(h.POLY_ADDRESS),
+      POLY_SIGNATURE: String(h.POLY_SIGNATURE),
+      POLY_TIMESTAMP: String(h.POLY_TIMESTAMP),
+      POLY_API_KEY: String(h.POLY_API_KEY),
+      POLY_PASSPHRASE: String(h.POLY_PASSPHRASE)
+    },
+    body: wireBody
+  });
+  const text = await upstream.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = { raw: text.slice(0, 300) };
+  }
+  if (!upstream.ok) {
+    return errorResponse(
+      upstream.status,
+      "clob_order_rejected",
+      parsed?.error || parsed?.errorMsg || `Polymarket CLOB rejected order (HTTP ${upstream.status}).`,
+      parsed
+    );
+  }
+  return jsonResponse({ ok: true, result: parsed }, 200, { "cache-control": "no-store" });
+}
+
 const PAGE_HTML = "__PAGE_HTML__";
 
 export async function fetch(request, env = {}, ctx = {}) {
@@ -4927,7 +5343,15 @@ export async function fetch(request, env = {}, ctx = {}) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return errorResponse(405, "method_not_allowed", "Use GET for the dashboard.");
       }
-      return new Response(PAGE_HTML, { status: 200, headers: HTML_HEADERS });
+      const isTma = url.searchParams.get("tma") === "1";
+      return new Response(PAGE_HTML, { status: 200, headers: isTma ? TMA_HTML_HEADERS : HTML_HEADERS });
+    }
+
+    if (path === "/tma" || path === "/miniapp") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for the Telegram Mini App.");
+      }
+      return new Response(PAGE_HTML, { status: 200, headers: TMA_HTML_HEADERS });
     }
 
     if (path === "/api" || path === "/api/") {
@@ -4940,6 +5364,12 @@ export async function fetch(request, env = {}, ctx = {}) {
           freeSignals: "/api/signals",
           proSignals: "/api/pro/signals",
           disputes: "/api/disputes",
+          builderConfig: "/api/builder/config",
+          builderSign: "POST /api/builder/sign",
+          tradeContext: "/api/trade/context",
+          tradeAuth: "POST /api/trade/auth",
+          tradeSubmit: "POST /api/trade/submit",
+          telegramMiniApp: "/tma",
           proAlerts: "/api/pro/alerts",
           proAlertsTest: "POST /api/pro/alerts/test",
           x402Discovery: "/.well-known/x402",
@@ -4955,6 +5385,7 @@ export async function fetch(request, env = {}, ctx = {}) {
 
     if (path === "/api/health" || path === "/health") {
       const kvBound = isKvBound(env);
+      const builder = getBuilderConfig(env);
       return jsonResponse({
         ok: true,
         service: SERVICE,
@@ -4963,6 +5394,13 @@ export async function fetch(request, env = {}, ctx = {}) {
         signingSecret: Boolean(getCheckoutSecret(env)),
         replayProtection: kvBound,
         storage: storageMode(env),
+        builder: {
+          protocol: builder.protocol,
+          builderCodeActive: builder.builderCodeActive,
+          takerFeeBps: builder.takerFeeBps,
+          makerFeeBps: builder.makerFeeBps,
+          remoteRelayerSignerEnabled: builder.remoteRelayerSignerEnabled
+        },
         alerts: {
           enabled: true,
           cron: "*/2 * * * *",
@@ -5006,6 +5444,41 @@ export async function fetch(request, env = {}, ctx = {}) {
         return errorResponse(405, "method_not_allowed", "Use GET for UMA disputes.");
       }
       return await handleDisputes(request, env);
+    }
+
+    if (path === "/api/builder/config") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for builder config.");
+      }
+      return await handleBuilderConfig(request, env);
+    }
+
+    if (path === "/api/builder/sign") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST for builder HMAC signing.");
+      }
+      return await handleBuilderSign(request, env);
+    }
+
+    if (path === "/api/trade/context") {
+      if (request.method !== "GET") {
+        return errorResponse(405, "method_not_allowed", "Use GET for CLOB V2 trade context.");
+      }
+      return await handleTradeContext(request, env);
+    }
+
+    if (path === "/api/trade/auth") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST for non-custodial CLOB L1 auth.");
+      }
+      return await handleTradeAuth(request, env);
+    }
+
+    if (path === "/api/trade/submit") {
+      if (request.method !== "POST") {
+        return errorResponse(405, "method_not_allowed", "Use POST to submit a signed CLOB V2 order.");
+      }
+      return await handleTradeSubmit(request, env);
     }
 
     if (path === "/api/pro/signals") {

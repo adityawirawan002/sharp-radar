@@ -2566,6 +2566,160 @@ test("x402 v2+v1 discovery (/.well-known/x402), 402 challenge, fail-closed verif
 });
 
 /* ------------------------------------------------------------------ */
+/* CLOB V2 Builder Attribution, Remote Signer & Quick-Trade            */
+/* ------------------------------------------------------------------ */
+
+test("CLOB V2 builder config, remote HMAC signer, trade context, and Telegram Mini-App", async () => {
+  const { createHmac } = await import("node:crypto");
+  const sampleSecret = Buffer.from("super-secret-builder-hmac-key-32").toString("base64");
+  const sampleCode = "0x" + "ab".repeat(32);
+
+  // 1) Builder config default (inactive zero bytes32) vs active bytes32
+  const cfgDefault = await (await worker.fetch(request("/api/builder/config"), ENV)).json();
+  assert.equal(cfgDefault.ok, true);
+  assert.equal(cfgDefault.protocol, "clob-v2");
+  assert.equal(cfgDefault.chainId, 137);
+  assert.equal(cfgDefault.builderCodeActive, false);
+  assert.equal(cfgDefault.takerFeeBps, 15);
+  assert.equal(cfgDefault.makerFeeBps, 5);
+  assert.equal(cfgDefault.remoteRelayerSignerEnabled, false);
+
+  const activeEnv = {
+    ...ENV,
+    POLY_BUILDER_CODE: sampleCode,
+    POLY_BUILDER_TAKER_FEE_BPS: "15",
+    POLY_BUILDER_MAKER_FEE_BPS: "5",
+    POLY_BUILDER_API_KEY: "test-builder-key",
+    POLY_BUILDER_SECRET: sampleSecret,
+    POLY_BUILDER_PASSPHRASE: "test-builder-pass"
+  };
+  const cfgActive = await (await worker.fetch(request("/api/builder/config"), activeEnv)).json();
+  assert.equal(cfgActive.builderCodeActive, true);
+  assert.equal(cfgActive.builderCode, sampleCode);
+  assert.equal(cfgActive.remoteRelayerSignerEnabled, true);
+  assert.equal("secret" in cfgActive, false);
+
+  // 2) Remote Builder HMAC Signer: unconfigured -> 503
+  const signUnconf = await worker.fetch(
+    request("/api/builder/sign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "POST", path: "/submit", body: "{}" })
+    }),
+    ENV
+  );
+  assert.equal(signUnconf.status, 503);
+
+  // 3) Disallowed path -> 403
+  const signBadPath = await worker.fetch(
+    request("/api/builder/sign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "DELETE", path: "/auth/api-key", body: "" })
+    }),
+    activeEnv
+  );
+  assert.equal(signBadPath.status, 403);
+
+  // 4) Valid HMAC signing matches Node crypto.createHmac
+  const signBody = JSON.stringify({ tx: "0xdeadbeef" });
+  const signRes = await worker.fetch(
+    request("/api/builder/sign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "POST", path: "/submit", body: signBody })
+    }),
+    activeEnv
+  );
+  assert.equal(signRes.status, 200);
+  const signed = await signRes.json();
+  assert.equal(signed.POLY_BUILDER_API_KEY, "test-builder-key");
+  assert.equal(signed.POLY_BUILDER_PASSPHRASE, "test-builder-pass");
+  const expectedHmac = createHmac("sha256", Buffer.from(sampleSecret, "base64"))
+    .update(`${signed.POLY_BUILDER_TIMESTAMP}POST/submit${signBody}`)
+    .digest("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  assert.equal(signed.POLY_BUILDER_SIGNATURE, expectedHmac);
+
+  // 5) Optional Bearer token gating on /api/builder/sign
+  const gatedEnv = { ...activeEnv, POLY_BUILDER_SIGNING_TOKEN: "top-secret-token" };
+  const unauthSign = await worker.fetch(
+    request("/api/builder/sign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "POST", path: "/submit", body: "{}" })
+    }),
+    gatedEnv
+  );
+  assert.equal(unauthSign.status, 401);
+
+  // 6) GET /api/trade/context resolves Protocol V2 domain version "3" + book metrics
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("clob.polymarket.com/book")) {
+        return new Response(
+          JSON.stringify({
+            asset_id: "123456789012345",
+            version: "v2",
+            neg_risk: false,
+            tick_size: "0.01",
+            min_order_size: "5",
+            bids: [{ price: "0.51", size: "200" }],
+            asks: [{ price: "0.53", size: "150" }]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const ctxRes = await worker.fetch(request("/api/trade/context?tokenId=123456789012345"), activeEnv);
+    assert.equal(ctxRes.status, 200);
+    const ctx = await ctxRes.json();
+    assert.equal(ctx.marketVersion, "v2");
+    assert.equal(ctx.domain.version, "3");
+    assert.equal(ctx.domain.verifyingContract, "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa");
+    assert.equal(ctx.bestBid, 0.51);
+    assert.equal(ctx.bestAsk, 0.53);
+    assert.equal(ctx.spread, 0.02);
+    assert.equal(ctx.builder.builderCode, sampleCode);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 7) POST /api/trade/auth and /api/trade/submit validate inputs fail-closed
+  const badAuth = await worker.fetch(
+    request("/api/trade/auth", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ address: "not-an-address" })
+    }),
+    activeEnv
+  );
+  assert.equal(badAuth.status, 400);
+
+  const badSubmit = await worker.fetch(
+    request("/api/trade/submit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ headers: {}, payload: { order: {} } })
+    }),
+    activeEnv
+  );
+  assert.equal(badSubmit.status, 400);
+
+  // 8) Telegram Mini-App route /tma allows telegram.org framing and includes Quick Trade modal
+  const tmaRes = await worker.fetch(request("/tma"), activeEnv);
+  assert.equal(tmaRes.status, 200);
+  assert.equal(tmaRes.headers.get("x-frame-options"), null);
+  assert.match(tmaRes.headers.get("content-security-policy") || "", /web\.telegram\.org/);
+  const tmaHtml = await tmaRes.text();
+  assert.match(tmaHtml, /id="qt-modal"/);
+  assert.match(tmaHtml, /Quick Trade · CLOB V2/);
+});
+
+/* ------------------------------------------------------------------ */
 /* Live read-only smoke                                                */
 /* ------------------------------------------------------------------ */
 

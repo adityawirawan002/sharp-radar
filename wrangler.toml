@@ -14,6 +14,11 @@ PUBLIC_BASE_URL = "https://sharp.monis.dpdns.org"
 TRADE_PAGES = "3"
 MARKET_PAGES = "1"
 SNAPSHOT_TTL_SECONDS = "25"
+POLY_BUILDER_TAKER_FEE_BPS = "15"
+POLY_BUILDER_MAKER_FEE_BPS = "5"
+POLY_BUILDER_PERPS_ADDRESS = "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C"
+# Paste your bytes32 builderCode from https://polymarket.com/settings?tab=builder to activate 15 bps taker / 5 bps maker fees:
+# POLY_BUILDER_CODE = "0x..."
 # Optional public Telegram alpha funnel channel (posts <=1 top >=72 score alert / 60m):
 # PUBLIC_TG_CHANNEL_ID = "@your_channel"
 
@@ -22,6 +27,11 @@ crons = ["*/2 * * * *"]
 
 # SIGNING_SECRET is a Worker secret, never a var:
 #   npx wrangler secret put SIGNING_SECRET
+#
+# Polymarket Builder Relayer HMAC signing secrets (never vars):
+#   POLY_BUILDER_API_KEY, POLY_BUILDER_SECRET, POLY_BUILDER_PASSPHRASE
+# Optional Bearer token to restrict POST /api/builder/sign:
+#   POLY_BUILDER_SIGNING_TOKEN
 #
 # Optional Telegram bot token for Pro Telegram alerts + Public Alpha Funnel:
 #   npx wrangler secret put SHARP_TG_BOT_TOKEN

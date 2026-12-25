@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Sharp — Prediction Market Whale Radar &amp; UMA OracleWatch</title>
   <meta name="description" content="Real-time Polymarket whale trades, wallet convergence clusters, UMA dispute tracking, and conviction flags. Public read-only prediction-market intelligence. Free headline feed; $5 / $15 USDC Pro passes.">
   <meta name="theme-color" content="#08090a">
@@ -496,6 +496,52 @@
     @media(prefers-reduced-motion:reduce){
       *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
     }
+    /* Quick Trade CLOB V2 & Telegram Mini-App */
+    .qt-btn{
+      display:inline-flex;align-items:center;gap:5px;
+      padding:5px 10px;border-radius:8px;
+      border:1px solid rgba(200,255,77,.35);
+      background:rgba(200,255,77,.09);color:var(--acid);
+      font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.08em;
+      text-transform:uppercase;transition:background .16s,transform .16s;
+    }
+    .qt-btn:hover{background:rgba(200,255,77,.18);transform:translateY(-1px)}
+    .qt-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+    .qt-field label{
+      display:block;font-family:var(--mono);font-size:9px;letter-spacing:.12em;
+      text-transform:uppercase;color:var(--muted);margin-bottom:5px;
+    }
+    .qt-field input,.qt-field select{
+      width:100%;padding:10px 12px;border-radius:9px;
+      border:1px solid var(--line);background:var(--bg);color:var(--text);
+      font-family:var(--mono);font-size:12px;
+    }
+    .qt-book{
+      display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px;
+      padding:10px;border-radius:10px;border:1px solid var(--line-soft);background:rgba(255,255,255,.02);
+    }
+    .qt-book div span{display:block;font-family:var(--mono);font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+    .qt-book div b{font-family:var(--mono);font-size:12px;color:var(--text)}
+    .qt-summary{
+      margin-top:12px;padding:10px 12px;border-radius:10px;
+      border:1px solid var(--line-soft);background:rgba(200,255,77,.04);
+      font-family:var(--mono);font-size:11px;line-height:1.65;color:#d6d3c8;
+    }
+    .qt-summary strong{color:var(--acid)}
+    .qt-status{margin-top:10px;font-family:var(--mono);font-size:11px;min-height:18px;color:var(--muted)}
+    .qt-status.ok{color:var(--acid)}
+    .qt-status.err{color:var(--red)}
+    .qt-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+    .qt-actions .btn{flex:1 1 160px}
+    .qt-fee-badge{
+      display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:4px 9px;border-radius:999px;
+      border:1px solid rgba(200,255,77,.24);background:rgba(200,255,77,.06);
+      font-family:var(--mono);font-size:9px;letter-spacing:.1em;color:var(--acid);
+    }
+    @media (max-width:600px){
+      .qt-grid{grid-template-columns:1fr}
+      .qt-book{grid-template-columns:repeat(2,1fr)}
+    }
   </style>
 </head>
 <body>
@@ -847,6 +893,86 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <div class="modal-backdrop" id="qt-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="qt-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="qt-title">Quick Trade · CLOB V2</h2>
+          <p class="sub" id="qt-question">Loading live Polymarket orderbook…</p>
+          <div class="qt-fee-badge" id="qt-fee-badge">Non-Custodial · 0.15% Taker / 0.05% Maker Builder Fee</div>
+        </div>
+        <button class="close" data-action="close-qt" aria-label="Close">×</button>
+      </div>
+
+      <div class="qt-book" id="qt-book">
+        <div><span>Best Bid</span><b id="qt-bid">—</b></div>
+        <div><span>Best Ask</span><b id="qt-ask">—</b></div>
+        <div><span>Spread</span><b id="qt-spread">—</b></div>
+        <div><span>Protocol</span><b id="qt-proto">—</b></div>
+      </div>
+
+      <div class="qt-grid">
+        <div class="qt-field">
+          <label for="qt-outcome">Outcome</label>
+          <select id="qt-outcome"></select>
+        </div>
+        <div class="qt-field">
+          <label for="qt-side">Side</label>
+          <select id="qt-side">
+            <option value="BUY">BUY</option>
+            <option value="SELL">SELL</option>
+          </select>
+        </div>
+        <div class="qt-field">
+          <label for="qt-type">Order Type</label>
+          <select id="qt-type">
+            <option value="GTC">Limit (GTC)</option>
+            <option value="FAK">Market (FAK)</option>
+          </select>
+        </div>
+        <div class="qt-field">
+          <label for="qt-price">Price (0.01 – 0.99)</label>
+          <input id="qt-price" type="number" step="0.01" min="0.001" max="0.999" value="0.50">
+        </div>
+        <div class="qt-field">
+          <label for="qt-amount" id="qt-amount-label">Amount (USD / pUSD)</label>
+          <input id="qt-amount" type="number" step="1" min="1" value="25">
+        </div>
+        <div class="qt-field">
+          <label for="qt-sigtype">Wallet Type</label>
+          <select id="qt-sigtype">
+            <option value="0">EOA (MetaMask / Rabby / Phantom)</option>
+            <option value="1">Polymarket Proxy Wallet</option>
+            <option value="2">Polymarket Safe Wallet</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="qt-field" id="qt-maker-wrap" style="margin-top:10px" hidden>
+        <label for="qt-maker">Polymarket Maker / Funder Address (Proxy or Safe)</label>
+        <input id="qt-maker" spellcheck="false" autocomplete="off" placeholder="0x… (leave blank for EOA)">
+      </div>
+
+      <div class="qt-summary" id="qt-summary">
+        Calculating shares &amp; transparent builder fee…
+      </div>
+
+      <div class="qt-status" id="qt-status" role="status"></div>
+
+      <div class="qt-actions">
+        <button class="btn ghost" id="qt-connect-btn" type="button" data-action="qt-connect">1. Connect Polygon Wallet</button>
+        <button class="btn primary" id="qt-submit-btn" type="button" data-action="qt-submit" disabled>2. Sign &amp; Route CLOB V2 Order</button>
+        <a class="btn ghost" id="qt-poly-link" href="https://polymarket.com/" target="_blank" rel="noopener">Open on Polymarket ↗</a>
+      </div>
+
+      <div class="modal-note">
+        <strong>100% Non-Custodial:</strong> Your wallet signs EIP-712 <code>ClobAuth</code> and CLOB V2 <code>Order</code> locally in your browser.
+        Sharp never touches private keys or funds. Orders carry Sharp's transparent Polymarket builder attribution code
+        (target <strong>15 bps taker / 5 bps maker</strong>).
+      </div>
+    </div>
+  </div>
+
   <script>
     (() => {
       "use strict";
@@ -1005,7 +1131,9 @@
             "</div>" +
             '<div class="flags">' + flags + "</div>" +
             wallets +
-            '<div class="wallet-line">' + esc(walletText) + txLink + "</div>" +
+            '<div class="wallet-line" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span>' +
+              esc(walletText) + txLink +
+            '</span><button type="button" class="qt-btn" data-action="quick-trade" data-qt-kind="signal" data-qt-id="' + esc(signal.id) + '">⚡ Quick Trade</button></div>' +
           "</div>" +
           '<div class="score"><b>' + Number(signal.sharpScore || 0) + "</b><span>/100</span>" +
             '<div class="score-bar"><i style="width:' + Math.min(100, Math.max(0, Number(signal.sharpScore || 0))) + '%"></i></div>' +
@@ -1059,7 +1187,7 @@
             "<div><span>UMA bond</span><b>" + bond + "</b></div>" +
           "</div>" +
           '<div class="flags">' + flags + "</div>" +
-          '<div class="uma-foot"><span>' + resolution + "</span><span>Updated " + shortDate(market.updatedAt) + "</span></div>" +
+          '<div class="uma-foot"><span>' + resolution + '</span><span style="display:inline-flex;align-items:center;gap:10px"><span>Updated ' + shortDate(market.updatedAt) + '</span><button type="button" class="qt-btn" data-action="quick-trade" data-qt-kind="uma" data-qt-id="' + esc(market.id) + '">⚡ Quick Trade</button></span></div>' +
         "</article>";
       }
 
@@ -1088,6 +1216,7 @@
           return;
         }
         $("#uma-list").innerHTML = opportunities.map(umaCard).join("");
+        state.disputesById = new Map(opportunities.map((m) => [String(m.id), m]));
       }
 
       function renderDisputesError(message) {
@@ -1161,6 +1290,7 @@
           return;
         }
         $("#signals").innerHTML = signals.map(signalCard).join("");
+        state.signalsById = new Map(signals.map((s) => [String(s.id), s]));
       }
 
       function renderError(message) {
@@ -1222,6 +1352,376 @@
       function closeModal() {
         $("#modal").hidden = true;
         document.body.style.overflow = "";
+      }
+
+      /* ------------------------------------------------------------ */
+      /* Non-Custodial Polymarket CLOB V2 Quick Trade                 */
+      /* ------------------------------------------------------------ */
+      const qtState = {
+        item: null,
+        kind: "signal",
+        context: null,
+        wallet: "",
+        creds: null,
+        outcomes: [],
+        tokenIds: []
+      };
+
+      function setQtStatus(message, cls = "") {
+        const el = $("#qt-status");
+        if (!el) return;
+        el.textContent = message;
+        el.className = "qt-status" + (cls ? " " + cls : "");
+      }
+
+      function closeQuickTrade() {
+        $("#qt-modal").hidden = true;
+        document.body.style.overflow = "";
+      }
+
+      function tickPrecision(tickStr) {
+        const map = {
+          "0.1": { price: 1, size: 2, amount: 3 },
+          "0.01": { price: 2, size: 2, amount: 4 },
+          "0.005": { price: 3, size: 2, amount: 5 },
+          "0.0025": { price: 4, size: 2, amount: 6 },
+          "0.001": { price: 3, size: 2, amount: 5 },
+          "0.0001": { price: 4, size: 2, amount: 6 }
+        };
+        return map[String(tickStr || "0.01")] || { price: 2, size: 2, amount: 4 };
+      }
+
+      function floorDec(val, dec) {
+        const factor = Math.pow(10, dec);
+        return Math.floor((Number(val) + 1e-12) * factor) / factor;
+      }
+
+      function updateQtSummary() {
+        const side = $("#qt-side").value;
+        const orderType = $("#qt-type").value;
+        const price = Number($("#qt-price").value || 0);
+        const rawAmt = Number($("#qt-amount").value || 0);
+        $("#qt-amount-label").textContent = side === "BUY" ? "Spend (USD / pUSD)" : "Shares to Sell";
+        const ctx = qtState.context;
+        const takerBps = ctx?.builder?.takerFeeBps ?? 15;
+        const makerBps = ctx?.builder?.makerFeeBps ?? 5;
+        const feeBps = orderType === "FAK" ? takerBps : makerBps;
+        if (!price || price <= 0 || price >= 1 || !rawAmt || rawAmt <= 0) {
+          $("#qt-summary").innerHTML = "Enter a valid price (0.01–0.99) and order size.";
+          return;
+        }
+        const notional = side === "BUY" ? rawAmt : rawAmt * price;
+        const shares = side === "BUY" ? rawAmt / price : rawAmt;
+        const estFee = notional * (feeBps / 10000);
+        const minSize = Number(ctx?.minOrderSize || 5);
+        const codeLabel = ctx?.builder?.builderCodeActive
+          ? ctx.builder.builderCode.slice(0, 10) + "…" + ctx.builder.builderCode.slice(-6)
+          : "Pending activation (0x0000…0000)";
+        $("#qt-summary").innerHTML =
+          "Est. <strong>" + shares.toFixed(2) + " shares</strong> · Notional <strong>$" + notional.toFixed(2) + "</strong>" +
+          (shares < minSize ? ' <span style="color:var(--amber)">(below min ' + minSize + ' shares)</span>' : "") +
+          "<br>Est. Builder Fee (" + (feeBps / 100).toFixed(2) + "% " + (orderType === "FAK" ? "taker" : "maker") + "): <strong>$" + estFee.toFixed(4) + "</strong>" +
+          " · Builder: <code>" + esc(codeLabel) + "</code>";
+      }
+
+      async function loadQuickTradeContext(tokenId, conditionId, slug, outcome) {
+        setQtStatus("Fetching live CLOB V2 orderbook…");
+        $("#qt-bid").textContent = "…";
+        $("#qt-ask").textContent = "…";
+        $("#qt-spread").textContent = "…";
+        $("#qt-proto").textContent = "…";
+        try {
+          const params = new URLSearchParams();
+          if (tokenId) params.set("tokenId", tokenId);
+          if (conditionId) params.set("conditionId", conditionId);
+          if (slug) params.set("slug", slug);
+          if (outcome) params.set("outcome", outcome);
+          const ctx = await api("/api/trade/context?" + params.toString());
+          qtState.context = ctx;
+          $("#qt-bid").textContent = ctx.bestBid !== null ? (ctx.bestBid * 100).toFixed(1) + "¢" : "—";
+          $("#qt-ask").textContent = ctx.bestAsk !== null ? (ctx.bestAsk * 100).toFixed(1) + "¢" : "—";
+          $("#qt-spread").textContent = ctx.spread !== null ? (ctx.spread * 100).toFixed(1) + "¢" : "—";
+          $("#qt-proto").textContent = (ctx.marketVersion || "v2").toUpperCase() + (ctx.negRisk ? " NR" : "");
+          $("#qt-price").step = ctx.tickSize || "0.01";
+          const side = $("#qt-side").value;
+          const suggested = side === "BUY" ? (ctx.bestAsk ?? ctx.midpoint) : (ctx.bestBid ?? ctx.midpoint);
+          if (suggested && suggested > 0 && suggested < 1) {
+            const pDec = tickPrecision(ctx.tickSize).price;
+            $("#qt-price").value = Number(suggested).toFixed(pDec);
+          }
+          const b = ctx.builder || {};
+          $("#qt-fee-badge").textContent =
+            "Non-Custodial CLOB V2 · " + ((b.takerFeeBps ?? 15) / 100).toFixed(2) + "% Taker / " +
+            ((b.makerFeeBps ?? 5) / 100).toFixed(2) + "% Maker" +
+            (b.builderCodeActive ? " · Attribution Active" : " · Code Configurable");
+          if (ctx.market && Array.isArray(ctx.market.outcomes) && ctx.market.outcomes.length && !qtState.outcomes.length) {
+            const ids = (ctx.market.positionIds && ctx.market.positionIds.length) ? ctx.market.positionIds : (ctx.market.clobTokenIds || []);
+            populateQtOutcomes(ctx.market.outcomes, ids, outcome);
+          }
+          updateQtSummary();
+          setQtStatus("Orderbook synced (tick " + ctx.tickSize + ", min " + ctx.minOrderSize + " shares).", "ok");
+          $("#qt-submit-btn").disabled = !qtState.wallet;
+        } catch (error) {
+          setQtStatus("Orderbook load failed: " + error.message, "err");
+        }
+      }
+
+      function populateQtOutcomes(outcomes, tokenIds, selectedName) {
+        qtState.outcomes = outcomes || [];
+        qtState.tokenIds = tokenIds || [];
+        const sel = $("#qt-outcome");
+        sel.innerHTML = "";
+        const list = qtState.outcomes.length ? qtState.outcomes : [selectedName || "Yes"];
+        list.forEach((name, idx) => {
+          const opt = document.createElement("option");
+          opt.value = String(idx);
+          opt.textContent = String(name);
+          if (selectedName && String(name).toLowerCase() === String(selectedName).toLowerCase()) {
+            opt.selected = true;
+          }
+          sel.appendChild(opt);
+        });
+      }
+
+      function openQuickTrade(kind, id) {
+        const item = kind === "uma" ? state.disputesById?.get(String(id)) : state.signalsById?.get(String(id));
+        if (!item) return;
+        qtState.kind = kind;
+        qtState.item = item;
+        qtState.context = null;
+        $("#qt-question").textContent = item.question || "Polymarket Market";
+        const slug = item.slug || item.market?.slug || "";
+        $("#qt-poly-link").href = slug ? "https://polymarket.com/event/" + encodeURIComponent(slug) : "https://polymarket.com/";
+
+        const outcomes = kind === "uma"
+          ? (item.outcomes && item.outcomes.length ? item.outcomes : ["Yes", "No"])
+          : (item.market?.outcomes && item.market.outcomes.length ? item.market.outcomes : [item.outcome || "Yes"]);
+        const tokenIds = kind === "uma"
+          ? ((item.positionIds && item.positionIds.length) ? item.positionIds : (item.clobTokenIds || []))
+          : ((item.market?.positionIds && item.market.positionIds.length)
+              ? item.market.positionIds
+              : (item.market?.clobTokenIds && item.market.clobTokenIds.length ? item.market.clobTokenIds : (item.tokenId ? [item.tokenId] : [])));
+        const defaultOutcome = kind === "uma" ? "Yes" : (item.outcome || "Yes");
+        populateQtOutcomes(outcomes, tokenIds, defaultOutcome);
+        $("#qt-side").value = kind === "uma" ? "BUY" : (item.side === "SELL" ? "SELL" : "BUY");
+        if (item.price && item.price > 0 && item.price < 1) {
+          $("#qt-price").value = Number(item.price).toFixed(2);
+        }
+        $("#qt-modal").hidden = false;
+        document.body.style.overflow = "hidden";
+        updateQtSummary();
+        const idx = Number($("#qt-outcome").value || 0);
+        const tok = qtState.tokenIds[idx] || item.tokenId || "";
+        loadQuickTradeContext(tok, item.conditionId || "", slug, outcomes[idx] || defaultOutcome);
+      }
+
+      async function qtConnectWallet() {
+        const eth = window.ethereum;
+        if (!eth || typeof eth.request !== "function") {
+          setQtStatus("No EVM wallet extension detected. Open in MetaMask/Rabby/Phantom browser or use 'Open on Polymarket ↗'.", "err");
+          return;
+        }
+        try {
+          setQtStatus("Connecting Polygon wallet…");
+          const accounts = await eth.request({ method: "eth_requestAccounts" });
+          if (!accounts || !accounts[0]) throw new Error("No wallet account returned.");
+          qtState.wallet = accounts[0];
+          try {
+            await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x89" }] });
+          } catch {
+            /* user may switch manually */
+          }
+          $("#qt-connect-btn").textContent = "Connected · " + qtState.wallet.slice(0, 6) + "…" + qtState.wallet.slice(-4);
+          $("#qt-submit-btn").disabled = !qtState.context;
+          setQtStatus("Wallet connected on Polygon (chain 137). Ready to sign CLOB V2 order.", "ok");
+        } catch (error) {
+          setQtStatus("Wallet connect canceled: " + (error?.message || String(error)), "err");
+        }
+      }
+
+      async function browserSignClobL2(secretB64, timestamp, method, path, bodyStr) {
+        const norm = String(secretB64).replace(/-/g, "+").replace(/_/g, "/");
+        const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
+        const bin = atob(norm + pad);
+        const raw = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) raw[i] = bin.charCodeAt(i);
+        const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+        const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(timestamp + method + path + bodyStr));
+        let out = "";
+        for (const b of new Uint8Array(sigBuf)) out += String.fromCharCode(b);
+        return btoa(out).replace(/\+/g, "-").replace(/\//g, "_");
+      }
+
+      async function qtSubmitOrder() {
+        const eth = window.ethereum;
+        const ctx = qtState.context;
+        if (!eth || !qtState.wallet || !ctx) {
+          setQtStatus("Connect wallet and load orderbook first.", "err");
+          return;
+        }
+        const btn = $("#qt-submit-btn");
+        btn.disabled = true;
+        try {
+          // Step A: L1 EIP-712 ClobAuth (cached per wallet session in memory only)
+          if (!qtState.creds || qtState.creds.address !== qtState.wallet.toLowerCase()) {
+            setQtStatus("Step 1/2: Sign EIP-712 ClobAuth in your wallet…");
+            const ts = String(Math.floor(Date.now() / 1000));
+            const clobAuthData = {
+              types: {
+                EIP712Domain: [
+                  { name: "name", type: "string" },
+                  { name: "version", type: "string" },
+                  { name: "chainId", type: "uint256" }
+                ],
+                ClobAuth: [
+                  { name: "address", type: "address" },
+                  { name: "timestamp", type: "string" },
+                  { name: "nonce", type: "uint256" },
+                  { name: "message", type: "string" }
+                ]
+              },
+              primaryType: "ClobAuth",
+              domain: { name: "ClobAuthDomain", version: "1", chainId: 137 },
+              message: {
+                address: qtState.wallet,
+                timestamp: ts,
+                nonce: 0,
+                message: "This message attests that I control the given wallet"
+              }
+            };
+            const l1Sig = await eth.request({
+              method: "eth_signTypedData_v4",
+              params: [qtState.wallet, JSON.stringify(clobAuthData)]
+            });
+            const authResp = await api("/api/trade/auth", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ address: qtState.wallet, signature: l1Sig, timestamp: ts, nonce: 0 })
+            });
+            qtState.creds = { address: qtState.wallet.toLowerCase(), ...authResp.credentials };
+          }
+
+          // Step B: Construct exact CLOB V2 EIP-712 Order with Builder Code
+          setQtStatus("Step 2/2: Sign CLOB V2 Order in your wallet…");
+          const side = $("#qt-side").value;
+          const orderType = $("#qt-type").value;
+          const prec = tickPrecision(ctx.tickSize);
+          const price = floorDec(Number($("#qt-price").value), prec.price);
+          const rawAmt = Number($("#qt-amount").value);
+          if (!price || price <= 0 || price >= 1 || !rawAmt || rawAmt <= 0) {
+            throw new Error("Invalid price or amount.");
+          }
+          let makerAmount, takerAmount;
+          if (side === "BUY") {
+            const shares = floorDec(rawAmt / price, prec.size);
+            const usdAmt = floorDec(shares * price, prec.amount);
+            makerAmount = String(Math.round(usdAmt * 1e6));
+            takerAmount = String(Math.round(shares * 1e6));
+          } else {
+            const shares = floorDec(rawAmt, prec.size);
+            const usdAmt = floorDec(shares * price, prec.amount);
+            makerAmount = String(Math.round(shares * 1e6));
+            takerAmount = String(Math.round(usdAmt * 1e6));
+          }
+          const sigType = Number($("#qt-sigtype").value || 0);
+          const makerInput = ($("#qt-maker")?.value || "").trim();
+          const makerAddr = sigType === 0 ? qtState.wallet : (makerInput || qtState.wallet);
+          const salt = Math.floor(Math.random() * 9007199254740000) + 1;
+          const orderTsMs = String(Date.now());
+          const zero32 = "0x0000000000000000000000000000000000000000000000000000000000000000";
+          const builderCode = ctx.builder?.builderCode || zero32;
+
+          const orderTypedData = {
+            types: {
+              EIP712Domain: [
+                { name: "name", type: "string" },
+                { name: "version", type: "string" },
+                { name: "chainId", type: "uint256" },
+                { name: "verifyingContract", type: "address" }
+              ],
+              Order: [
+                { name: "salt", type: "uint256" },
+                { name: "maker", type: "address" },
+                { name: "signer", type: "address" },
+                { name: "tokenId", type: "uint256" },
+                { name: "makerAmount", type: "uint256" },
+                { name: "takerAmount", type: "uint256" },
+                { name: "side", type: "uint8" },
+                { name: "signatureType", type: "uint8" },
+                { name: "timestamp", type: "uint256" },
+                { name: "metadata", type: "bytes32" },
+                { name: "builder", type: "bytes32" }
+              ]
+            },
+            primaryType: "Order",
+            domain: ctx.domain,
+            message: {
+              salt: String(salt),
+              maker: makerAddr,
+              signer: qtState.wallet,
+              tokenId: String(ctx.assetId),
+              makerAmount,
+              takerAmount,
+              side: side === "BUY" ? 0 : 1,
+              signatureType: sigType,
+              timestamp: orderTsMs,
+              metadata: zero32,
+              builder: builderCode
+            }
+          };
+          const orderSig = await eth.request({
+            method: "eth_signTypedData_v4",
+            params: [qtState.wallet, JSON.stringify(orderTypedData)]
+          });
+
+          const payload = {
+            deferExec: false,
+            order: {
+              builder: builderCode,
+              expiration: "0",
+              maker: makerAddr,
+              makerAmount,
+              metadata: zero32,
+              salt,
+              side,
+              signature: orderSig,
+              signatureType: sigType,
+              signer: qtState.wallet,
+              takerAmount,
+              timestamp: orderTsMs,
+              tokenId: String(ctx.assetId)
+            },
+            orderType,
+            owner: qtState.creds.apiKey
+          };
+          const rawBody = JSON.stringify(payload);
+          const l2Ts = String(Math.floor(Date.now() / 1000));
+          const l2Sig = await browserSignClobL2(qtState.creds.secret, l2Ts, "POST", "/order", rawBody);
+          setQtStatus("Submitting signed CLOB V2 order to Polymarket…");
+          const res = await api("/api/trade/submit", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              rawBody,
+              payload,
+              headers: {
+                POLY_ADDRESS: qtState.wallet,
+                POLY_API_KEY: qtState.creds.apiKey,
+                POLY_PASSPHRASE: qtState.creds.passphrase,
+                POLY_SIGNATURE: l2Sig,
+                POLY_TIMESTAMP: l2Ts
+              }
+            })
+          });
+          const orderId = res?.result?.orderID || res?.result?.orderId || "submitted";
+          const statusTxt = res?.result?.status || "accepted";
+          setQtStatus("Order " + statusTxt + "! ID: " + orderId, "ok");
+          toast("CLOB V2 order " + statusTxt);
+        } catch (error) {
+          setQtStatus("Order failed: " + (error?.message || String(error)), "err");
+        } finally {
+          btn.disabled = false;
+        }
       }
 
       function setPlan(plan, resetCheckout = true) {
@@ -1941,6 +2441,10 @@
         const action = target.dataset.action;
         if (action === "open-pro") openModal();
         else if (action === "close-modal") closeModal();
+        else if (action === "quick-trade") openQuickTrade(target.dataset.qtKind || "signal", target.dataset.qtId || "");
+        else if (action === "close-qt") closeQuickTrade();
+        else if (action === "qt-connect") qtConnectWallet();
+        else if (action === "qt-submit") qtSubmitOrder();
         else if (action === "refresh") load();
         else if (action === "refresh-uma") loadDisputes();
         else if (action === "retry") load();
@@ -1962,8 +2466,27 @@
         if (el) el.textContent = event.target.value;
       });
 
+      $("#qt-outcome")?.addEventListener("change", () => {
+        const idx = Number($("#qt-outcome").value || 0);
+        const item = qtState.item;
+        if (!item) return;
+        const tok = qtState.tokenIds[idx] || "";
+        loadQuickTradeContext(tok, item.conditionId || "", item.slug || item.market?.slug || "", qtState.outcomes[idx] || "");
+      });
+      $("#qt-side")?.addEventListener("change", updateQtSummary);
+      $("#qt-type")?.addEventListener("change", updateQtSummary);
+      $("#qt-price")?.addEventListener("input", updateQtSummary);
+      $("#qt-amount")?.addEventListener("input", updateQtSummary);
+      $("#qt-sigtype")?.addEventListener("change", () => {
+        $("#qt-maker-wrap").hidden = $("#qt-sigtype").value === "0";
+      });
+      $("#qt-modal")?.addEventListener("click", (event) => {
+        if (event.target === $("#qt-modal")) closeQuickTrade();
+      });
+
       document.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && !$("#modal").hidden) closeModal();
+        if (event.key === "Escape" && !$("#qt-modal").hidden) closeQuickTrade();
       });
 
       $("#modal").addEventListener("click", (event) => {
@@ -1986,6 +2509,14 @@
       }
 
       function init() {
+        try {
+          if (window.Telegram && window.Telegram.WebApp) {
+            window.Telegram.WebApp.ready();
+            window.Telegram.WebApp.expand();
+          }
+        } catch {
+          /* not inside Telegram Mini App */
+        }
         bindFilters();
         if (state.key) $("#pro-chip").classList.add("on");
         $("#signout-btn").hidden = !state.key;
