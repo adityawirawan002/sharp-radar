@@ -4274,6 +4274,250 @@ test("GET /api/wallet/mirror degrades gracefully to HTTP 200 on upstream 429/503
 });
 
 /* ------------------------------------------------------------------ */
+/* Dynamic SVG OpenGraph Cards & Whale Mirror Deep Links (Wave 18A)   */
+/* ------------------------------------------------------------------ */
+
+test("Dynamic SVG OG cards (/og/default.svg, /og/perps/<sym>.svg, /og/whale/<addr>.svg), OG meta tags, and /whale Mirror Trade deep links", async () => {
+  const origFetch = globalThis.fetch;
+  __resetPerpsCache();
+  __resetLeaderboardCache();
+  __resetOracleWatchCache();
+
+  const whaleAddr = "0x4bff30af91642dc7d2b19a8664378fe55c45fc26";
+  const mockMarkets = [
+    {
+      symbol: "OPENAI-USD",
+      displaySymbol: "OPENAI-USD",
+      baseAsset: "OPENAI",
+      category: "pre_ipo",
+      markPrice: 245.5,
+      indexPrice: 244.8,
+      fundingRate1h: 0.00025,
+      fundingAprPct: 219.0,
+      oiUsd: 4_850_000,
+      openInterestBase: 19755,
+      longCount: 42,
+      shortCount: 19,
+      maxLeverage: 10
+    },
+    {
+      symbol: "XSS-TEST",
+      displaySymbol: "XSS-TEST",
+      baseAsset: '<script>alert("x")</script>&Co',
+      category: "pre_ipo",
+      markPrice: 12.345,
+      indexPrice: 12.3,
+      fundingRate1h: -0.0001,
+      fundingAprPct: -87.6,
+      oiUsd: 120_000,
+      longCount: 5,
+      shortCount: 9,
+      maxLeverage: 5
+    }
+  ];
+  const mockPositions = [
+    {
+      asset: "111111111111",
+      conditionId: "0x" + "a".repeat(64),
+      title: 'Will <script>alert(1)</script> OpenAI IPO & hit $500B?',
+      slug: "openai-ipo-500b",
+      outcome: "Yes",
+      size: 12000,
+      avgPrice: 0.42,
+      curPrice: 0.65,
+      initialValue: 5040,
+      currentValue: 7800,
+      cashPnl: 2760,
+      percentPnl: 54.76,
+      endDate: "2026-12-31T00:00:00Z",
+      name: 'Alpha <Whale> & Co'
+    },
+    {
+      asset: "222222222222",
+      conditionId: "0x" + "b".repeat(64),
+      title: "Will BTC close above $120K?",
+      slug: "btc-120k",
+      outcome: "Yes",
+      size: 5000,
+      avgPrice: 0.50,
+      curPrice: 0.60,
+      initialValue: 2500,
+      currentValue: 3000,
+      cashPnl: 500,
+      percentPnl: 20.0,
+      endDate: "2026-12-31T00:00:00Z"
+    }
+  ];
+
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("funding.monis.dpdns.org/api/polymarket-perps")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          venue: "polymarket_perps",
+          totalMarkets: 89,
+          markets: mockMarkets,
+          updatedAt: "2026-12-25T12:00:00.000Z"
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.includes("/v2/positions")) {
+      if (u.includes("0x9999999999999999999999999999999999999999")) {
+        return new Response("rate limited", { status: 429 });
+      }
+      return new Response(JSON.stringify({ data: mockPositions }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    if (u.includes("/v2/trades")) {
+      return new Response("rate limited", { status: 429 });
+    }
+    if (u.includes("/v2/leaderboard")) {
+      return new Response(
+        JSON.stringify({
+          data: [{ rank: 1, proxyWallet: whaleAddr, userName: "TopWhale", pnl: 45000, vol: 200000 }]
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.includes("gamma-api.polymarket.com")) {
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    throw new Error(`unexpected fetch in Wave 18A test: ${u}`);
+  };
+
+  try {
+    const env = { PUBLIC_BASE_URL: "https://sharp.monis.dpdns.org" };
+
+    // 1) GET /og/default.svg
+    const defRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/og/default.svg"), env);
+    assert.equal(defRes.status, 200);
+    assert.equal(defRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.equal(defRes.headers.get("cache-control"), "public, max-age=120");
+    const defSvg = await defRes.text();
+    assert.match(defSvg, /<svg[^>]*width="1200"[^>]*height="630"/);
+    assert.match(defSvg, /Polymarket Whale Radar/);
+    assert.match(defSvg, /Copy Whales/);
+    assert.match(defSvg, /89 Live Perps/);
+    assert.match(defSvg, /CLOB V2 Quick Trade/);
+    assert.match(defSvg, /sharp\.monis\.dpdns\.org/);
+
+    // 2) GET /og/perps/OPENAI-USD.svg — live stats + category + APR + OI + L/S counts
+    const perpRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/og/perps/OPENAI-USD.svg"), env);
+    assert.equal(perpRes.status, 200);
+    assert.equal(perpRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.equal(perpRes.headers.get("cache-control"), "public, max-age=120");
+    const perpSvg = await perpRes.text();
+    assert.match(perpSvg, /width="1200" height="630"/);
+    assert.match(perpSvg, /OPENAI-USD/);
+    assert.match(perpSvg, /Pre-IPO/);
+    assert.match(perpSvg, /\$245\.500/);
+    assert.match(perpSvg, /\+219\.00%/);
+    assert.match(perpSvg, /\$4\.85M/);
+    assert.match(perpSvg, /42L \/ 19S/);
+
+    // 3) XSS escaping on /og/perps/XSS-TEST.svg and graceful fallback on unknown/invalid symbol
+    const xssPerpRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/og/perps/XSS-TEST.svg"), env);
+    assert.equal(xssPerpRes.status, 200);
+    const xssPerpSvg = await xssPerpRes.text();
+    assert.doesNotMatch(xssPerpSvg, /<script>/i);
+    assert.match(xssPerpSvg, /&lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt;&amp;co/i);
+
+    const unknownPerpRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/og/perps/UNKNOWN-999.svg"), env);
+    assert.equal(unknownPerpRes.status, 200);
+    assert.equal(unknownPerpRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    const unknownPerpSvg = await unknownPerpRes.text();
+    assert.match(unknownPerpSvg, /UNKNOWN-999/);
+    assert.match(unknownPerpSvg, /89 LIVE PERPS/);
+
+    const badPerpRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/og/perps/%3Cscript%3Ealert(1)%3C%2Fscript%3E.svg"), env);
+    assert.equal(badPerpRes.status, 200);
+    const badPerpSvg = await badPerpRes.text();
+    assert.doesNotMatch(badPerpSvg, /<script>/i);
+    assert.match(badPerpSvg, /POLYMARKET PERPS/);
+
+    // 4) GET /og/whale/0x...svg — shortened wallet, open positions, total value, XSS-escaped top market, CTA
+    const whaleOgRes = await worker.fetch(new Request(`https://sharp.monis.dpdns.org/og/whale/${whaleAddr}.svg`), env);
+    assert.equal(whaleOgRes.status, 200);
+    assert.equal(whaleOgRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.equal(whaleOgRes.headers.get("cache-control"), "public, max-age=120");
+    const whaleOgSvg = await whaleOgRes.text();
+    assert.match(whaleOgSvg, /width="1200" height="630"/);
+    assert.match(whaleOgSvg, /0x4bff…fc26/);
+    assert.match(whaleOgSvg, />2</);
+    assert.match(whaleOgSvg, /\$10\.8K/);
+    assert.doesNotMatch(whaleOgSvg, /<script>/i);
+    assert.match(whaleOgSvg, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(whaleOgSvg, /Mirror Live on Sharp CLOB V2/);
+
+    // Graceful fallback for degraded/rate-limited wallet and invalid wallet address
+    const degradedWhaleRes = await worker.fetch(
+      new Request("https://sharp.monis.dpdns.org/og/whale/0x9999999999999999999999999999999999999999.svg"),
+      env
+    );
+    assert.equal(degradedWhaleRes.status, 200);
+    assert.equal(degradedWhaleRes.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    const degradedWhaleSvg = await degradedWhaleRes.text();
+    assert.match(degradedWhaleSvg, /0x9999…9999/);
+    assert.match(degradedWhaleSvg, /Mirror Live on Sharp CLOB V2/);
+
+    const invalidWhaleRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/og/whale/not-an-addr.svg"), env);
+    assert.equal(invalidWhaleRes.status, 200);
+    const invalidWhaleSvg = await invalidWhaleRes.text();
+    assert.match(invalidWhaleSvg, /Mirror Live on Sharp CLOB V2/);
+
+    // 5) OG/Twitter meta tags wired across /, /perps, /perps/OPENAI-USD, /copy-whales, /uma-disputes, /whale/0x...
+    const homeHtml = await (await worker.fetch(new Request("https://sharp.monis.dpdns.org/"), env)).text();
+    assert.match(homeHtml, /<meta property="og:image" content="https:\/\/sharp\.monis\.dpdns\.org\/og\/default\.svg">/);
+    assert.match(homeHtml, /<meta property="og:image:width" content="1200">/);
+    assert.match(homeHtml, /<meta property="og:image:height" content="630">/);
+    assert.match(homeHtml, /<meta name="twitter:card" content="summary_large_image">/);
+    assert.match(homeHtml, /<meta name="twitter:image" content="https:\/\/sharp\.monis\.dpdns\.org\/og\/default\.svg">/);
+    assert.match(homeHtml, /qs\.get\("whale"\)/, "page.html reads ?whale= deep-link parameter");
+
+    for (const staticPath of ["/perps", "/copy-whales", "/uma-disputes"]) {
+      const html = await (await worker.fetch(new Request(`https://sharp.monis.dpdns.org${staticPath}`), env)).text();
+      assert.match(html, /<meta property="og:image" content="https:\/\/sharp\.monis\.dpdns\.org\/og\/default\.svg">/, staticPath);
+      assert.match(html, /<meta property="og:image:width" content="1200">/, staticPath);
+      assert.match(html, /<meta property="og:image:height" content="630">/, staticPath);
+      assert.match(html, /<meta name="twitter:card" content="summary_large_image">/, staticPath);
+      assert.match(html, /<meta name="twitter:image" content="https:\/\/sharp\.monis\.dpdns\.org\/og\/default\.svg">/, staticPath);
+    }
+
+    const perpPageHtml = await (await worker.fetch(new Request("https://sharp.monis.dpdns.org/perps/OPENAI-USD"), env)).text();
+    assert.match(perpPageHtml, /<meta property="og:image" content="https:\/\/sharp\.monis\.dpdns\.org\/og\/perps\/OPENAI-USD\.svg">/);
+    assert.match(perpPageHtml, /<meta property="og:image:width" content="1200">/);
+    assert.match(perpPageHtml, /<meta property="og:image:height" content="630">/);
+    assert.match(perpPageHtml, /<meta name="twitter:card" content="summary_large_image">/);
+    assert.match(perpPageHtml, /<meta name="twitter:image" content="https:\/\/sharp\.monis\.dpdns\.org\/og\/perps\/OPENAI-USD\.svg">/);
+
+    const whalePageHtml = await (await worker.fetch(new Request(`https://sharp.monis.dpdns.org/whale/${whaleAddr}`), env)).text();
+    assert.match(whalePageHtml, new RegExp(`<meta property="og:image" content="https://sharp\\.monis\\.dpdns\\.org/og/whale/${whaleAddr}\\.svg">`));
+    assert.match(whalePageHtml, /<meta property="og:image:width" content="1200">/);
+    assert.match(whalePageHtml, /<meta property="og:image:height" content="630">/);
+    assert.match(whalePageHtml, /<meta name="twitter:card" content="summary_large_image">/);
+    assert.match(whalePageHtml, new RegExp(`<meta name="twitter:image" content="https://sharp\\.monis\\.dpdns\\.org/og/whale/${whaleAddr}\\.svg">`));
+
+    // 6) Every rendered open position row on /whale/<addr> has a 1-click [⚡ Mirror Trade] link to /?tab=copy&whale=<addr>
+    const mirrorLinkMatches = whalePageHtml.match(
+      new RegExp(`href="https://sharp\\.monis\\.dpdns\\.org/\\?tab=copy&whale=${whaleAddr}">⚡ Mirror Trade</a>`, "g")
+    );
+    assert.equal(mirrorLinkMatches?.length, 2, "expected 1-click Mirror Trade deep-link on every rendered position row");
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetPerpsCache();
+    __resetLeaderboardCache();
+    __resetOracleWatchCache();
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* Live read-only smoke                                                */
 /* ------------------------------------------------------------------ */
 

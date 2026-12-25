@@ -145,6 +145,14 @@ const TMA_HTML_HEADERS = {
     "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://telegram.org https://static.cloudflareinsights.com; img-src 'self' data:; connect-src 'self' https://clob.polymarket.com https://gamma-api.polymarket.com https://data-api.polymarket.com https://cloudflareinsights.com; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
 };
 
+const OG_SVG_HEADERS = {
+  "content-type": "image/svg+xml; charset=utf-8",
+  "cache-control": "public, max-age=120",
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'",
+  "access-control-allow-origin": "*"
+};
+
 const POLY_CLOB_URL = "https://clob.polymarket.com";
 const POLY_ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
@@ -6779,6 +6787,7 @@ function renderSeoShell({
   description,
   canonical,
   ogType = "website",
+  ogImage = "",
   jsonLd,
   activeNav = "",
   bodyHtml,
@@ -6786,6 +6795,7 @@ function renderSeoShell({
   noindex = false
 }) {
   const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const resolvedOgImage = String(ogImage || `${base}/og/default.svg`).trim();
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -6800,9 +6810,13 @@ ${noindex ? '  <meta name="robots" content="noindex, follow">\n' : ""}  <link re
   <meta property="og:type" content="${escHtml(ogType)}">
   <meta property="og:url" content="${escHtml(canonical)}">
   <meta property="og:site_name" content="Sharp Radar">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="${escHtml(resolvedOgImage)}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escHtml(title)}">
   <meta name="twitter:description" content="${escHtml(description)}">
+  <meta name="twitter:image" content="${escHtml(resolvedOgImage)}">
   <link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}">
   <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
   <style>${SEO_PAGE_CSS}</style>
@@ -7095,7 +7109,10 @@ function renderWhaleProfilePage(address, mirror, baseUrl = BASE_URL) {
             <td class="mono">${escHtml(formatUsd(Math.max(0, Number(p.currentValueUsd || 0))))}</td>
             <td class="mono ${pnl >= 0 ? "pos" : "neg"}">${escHtml(formatSignedUsd(pnl))} (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%)</td>
             <td>
-              <a class="btn sm primary" href="${tradeHref}">⚡ Quick Trade</a>
+              <div class="actions">
+                <a class="btn sm primary" href="${escHtml(base)}/?tab=copy&whale=${encodeURIComponent(addr)}">⚡ Mirror Trade</a>
+                ${p.slug ? `<a class="btn sm" href="${tradeHref}">Quick Trade</a>` : ""}
+              </div>
             </td>
           </tr>`;
         })
@@ -7167,6 +7184,7 @@ function renderWhaleProfilePage(address, mirror, baseUrl = BASE_URL) {
     description,
     canonical,
     ogType: "profile",
+    ogImage: `${base}/og/whale/${encodeURIComponent(addr)}.svg`,
     jsonLd,
     activeNav: "copy-whales",
     bodyHtml,
@@ -7652,10 +7670,245 @@ function renderPerpDetailPage(market, perpsData, baseUrl = BASE_URL) {
     description,
     canonical,
     ogType: "website",
+    ogImage: `${base}/og/perps/${encodeURIComponent(sym)}.svg`,
     jsonLd,
     activeNav: "perps",
     bodyHtml,
     baseUrl: base
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Dynamic 1200x630 Dark-Terminal SVG OpenGraph Cards (v2.4.1)        */
+/* ------------------------------------------------------------------ */
+
+function svgCleanText(value, maxLen = 64) {
+  const clean = String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (maxLen > 0 && clean.length > maxLen) {
+    return escHtml(`${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`);
+  }
+  return escHtml(clean);
+}
+
+function ogHostLabel(baseUrl = BASE_URL) {
+  try {
+    return new URL(String(baseUrl || BASE_URL)).host || "sharp.monis.dpdns.org";
+  } catch {
+    return "sharp.monis.dpdns.org";
+  }
+}
+
+function renderOgSvgFrame({ badge, title, subtitle, pillText = "", pillColor = "#c8ff4d", bodySvg, footerLeft, footerRight }) {
+  const mono = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+  const sans = "Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif";
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="${svgCleanText(title, 96)}">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0e12"/>
+      <stop offset="55%" stop-color="#08090a"/>
+      <stop offset="100%" stop-color="#0d110c"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="12%" cy="10%" r="55%">
+      <stop offset="0%" stop-color="#c8ff4d" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#c8ff4d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="92%" cy="18%" r="48%">
+      <stop offset="0%" stop-color="#ffb347" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ffb347" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#glow1)"/>
+  <rect width="1200" height="630" fill="url(#glow2)"/>
+  <rect x="28" y="28" width="1144" height="574" rx="22" fill="#0d0f13" fill-opacity="0.72" stroke="#24272e" stroke-width="1.5"/>
+  <line x1="28" y1="98" x2="1172" y2="98" stroke="#1f232a" stroke-width="1"/>
+  <line x1="28" y1="538" x2="1172" y2="538" stroke="#1f232a" stroke-width="1"/>
+  <rect x="64" y="53" width="18" height="18" rx="5" fill="#c8ff4d"/>
+  <text x="96" y="68" fill="#ece9df" font-family="${mono}" font-size="18" font-weight="700" letter-spacing="3.5">SHARP TERMINAL</text>
+  <rect x="854" y="45" width="282" height="34" rx="17" fill="#c8ff4d" fill-opacity="0.10" stroke="#c8ff4d" stroke-opacity="0.38" stroke-width="1"/>
+  <text x="995" y="67" text-anchor="middle" fill="#c8ff4d" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.4">${svgCleanText(badge, 32)}</text>
+  <text x="64" y="170" fill="#ece9df" font-family="${sans}" font-size="54" font-weight="800" letter-spacing="-1.2">${svgCleanText(title, 34)}</text>
+  ${pillText ? `<rect x="896" y="128" width="240" height="44" rx="10" fill="${escHtml(pillColor)}" fill-opacity="0.12" stroke="${escHtml(pillColor)}" stroke-opacity="0.45" stroke-width="1.2"/><text x="1016" y="156" text-anchor="middle" fill="${escHtml(pillColor)}" font-family="${mono}" font-size="18" font-weight="700">${svgCleanText(pillText, 22)}</text>` : ""}
+  <text x="64" y="210" fill="#999ca2" font-family="${sans}" font-size="22" font-weight="500">${svgCleanText(subtitle, 78)}</text>
+  ${bodySvg}
+  <text x="64" y="578" fill="#c8ff4d" font-family="${mono}" font-size="19" font-weight="700">${svgCleanText(footerLeft, 58)}</text>
+  <text x="1136" y="578" text-anchor="end" fill="#999ca2" font-family="${mono}" font-size="16" font-weight="600">${svgCleanText(footerRight, 58)}</text>
+</svg>`;
+}
+
+function renderDefaultOgSvg(baseUrl = BASE_URL) {
+  const host = ogHostLabel(baseUrl);
+  const mono = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+  const sans = "Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif";
+  const tiles = [
+    { label: "WHALE RADAR", val: "Live Clusters", sub: "Smart-money convergence", accent: "#c8ff4d" },
+    { label: "COPY WHALES", val: "Top 15 Weekly", sub: "1-click CLOB V2 mirror", accent: "#5eead4" },
+    { label: "LIVE PERPS", val: "89 Markets", sub: "Pre-IPO · GPU · Crypto APR", accent: "#ffb347" },
+    { label: "QUICK TRADE", val: "CLOB V2", sub: "Zero custody · Builder API", accent: "#ece9df" }
+  ];
+  const bodySvg = tiles
+    .map((t, i) => {
+      const x = 64 + i * 272;
+      return `<rect x="${x}" y="254" width="252" height="236" rx="16" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <rect x="${x + 22}" y="278" width="38" height="4" rx="2" fill="${t.accent}"/>
+  <text x="${x + 22}" y="314" fill="#999ca2" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.6">${svgCleanText(t.label, 20)}</text>
+  <text x="${x + 22}" y="378" fill="${t.accent}" font-family="${sans}" font-size="30" font-weight="800">${svgCleanText(t.val, 18)}</text>
+  <text x="${x + 22}" y="422" fill="#b7bac2" font-family="${sans}" font-size="16" font-weight="500">${svgCleanText(t.sub, 28)}</text>
+  <text x="${x + 22}" y="466" fill="#6f737a" font-family="${mono}" font-size="12">PUBLIC · READ-ONLY · MCP</text>`;
+    })
+    .join("\n  ");
+
+  return renderOgSvgFrame({
+    badge: "POLYMARKET INTELLIGENCE",
+    title: "Sharp Radar Terminal",
+    subtitle: "Polymarket Whale Radar · Copy Whales · 89 Live Perps · CLOB V2 Quick Trade",
+    pillText: "LIVE TELEMETRY",
+    pillColor: "#c8ff4d",
+    bodySvg,
+    footerLeft: host,
+    footerRight: "Whale Radar · Copy Whales · 89 Live Perps · CLOB V2"
+  });
+}
+
+function renderPerpOgSvg(market, rawSymbol = "", baseUrl = BASE_URL) {
+  const host = ogHostLabel(baseUrl);
+  const mono = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+  const sans = "Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif";
+
+  if (!market) {
+    const safeSym = PERP_SYMBOL_RE.test(String(rawSymbol || "").trim())
+      ? String(rawSymbol).trim().toUpperCase()
+      : "POLYMARKET PERPS";
+    const bodySvg = `<rect x="64" y="254" width="1072" height="236" rx="16" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="100" y="330" fill="#c8ff4d" font-family="${mono}" font-size="16" font-weight="700" letter-spacing="1.6">89 LIVE POLYMARKET PERPETUAL MARKETS</text>
+  <text x="100" y="388" fill="#ece9df" font-family="${sans}" font-size="34" font-weight="700">Live Mark Price · Annualized Funding APR · Open Interest · L/S Traders</text>
+  <text x="100" y="438" fill="#999ca2" font-family="${mono}" font-size="18">Pre-IPO (OpenAI, Anthropic, SpaceX) · GPU Compute (H100, B200) · Equities · Crypto</text>`;
+    return renderOgSvgFrame({
+      badge: "POLYMARKET PERPS · 89",
+      title: safeSym,
+      subtitle: "Live Polymarket Perpetuals Funding Rates, Mark Price & Open Interest",
+      pillText: "89 LIVE PERPS",
+      pillColor: "#ffb347",
+      bodySvg,
+      footerLeft: `${host}/perps`,
+      footerRight: "CLOB V2 · CLI & MCP Telemetry"
+    });
+  }
+
+  const sym = String(market.symbol || market.displaySymbol || rawSymbol || "PERP").trim().toUpperCase();
+  const catLabel = perpsCategoryLabel(market.category);
+  const markPriceFmt = formatPerpPrice(market.markPrice);
+  const indexPriceFmt = formatPerpPrice(market.indexPrice || market.markPrice);
+  const apr = Number(market.fundingAprPct || 0);
+  const aprFmt = formatSignedPct(apr, 2);
+  const aprColor = apr > 0 ? "#5eead4" : apr < 0 ? "#ff6b6b" : "#ece9df";
+  const rate1hFmt = formatSignedPct(Number(market.fundingRate1h || 0) * 100, 4);
+  const oiUsdFmt = formatUsd(Math.max(0, Number(market.oiUsd || 0)));
+  const longCount = Math.max(0, Number(market.longCount || 0));
+  const shortCount = Math.max(0, Number(market.shortCount || 0));
+  const lsText = `${longCount}L / ${shortCount}S`;
+  const lsRatioText = formatLsRatio(longCount, shortCount);
+  const maxLev = Number(market.maxLeverage || 0);
+  const baseAsset = String(market.baseAsset || sym.replace(/-USD$/, "")).trim();
+
+  const cards = [
+    { label: "MARK PRICE", value: markPriceFmt, sub: `Index ${indexPriceFmt}`, color: "#ece9df" },
+    { label: "FUNDING APR", value: aprFmt, sub: `1h rate ${rate1hFmt}`, color: aprColor },
+    { label: "OPEN INTEREST", value: oiUsdFmt, sub: maxLev > 0 ? `Up to ${maxLev}x leverage` : "Live USD OI", color: "#c8ff4d" },
+    { label: "LONG / SHORT", value: lsText, sub: lsRatioText, color: "#ffb347" }
+  ];
+  const bodySvg = cards
+    .map((c, i) => {
+      const x = 64 + i * 272;
+      return `<rect x="${x}" y="254" width="252" height="236" rx="16" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="${x + 22}" y="302" fill="#999ca2" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.6">${svgCleanText(c.label, 22)}</text>
+  <text x="${x + 22}" y="378" fill="${c.color}" font-family="${mono}" font-size="34" font-weight="800">${svgCleanText(c.value, 16)}</text>
+  <text x="${x + 22}" y="432" fill="#b7bac2" font-family="${mono}" font-size="15">${svgCleanText(c.sub, 28)}</text>`;
+    })
+    .join("\n  ");
+
+  return renderOgSvgFrame({
+    badge: "POLYMARKET PERPS",
+    title: sym,
+    subtitle: `${catLabel} Perpetual · Base ${baseAsset} · Live 1h Funding & Open Interest`,
+    pillText: catLabel,
+    pillColor: "#c8ff4d",
+    bodySvg,
+    footerLeft: `${host}/perps/${sym}`,
+    footerRight: "89 Live Perps · Sharp Terminal"
+  });
+}
+
+function renderWhaleOgSvg(address, mirror, baseUrl = BASE_URL) {
+  const host = ogHostLabel(baseUrl);
+  const mono = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+  const sans = "Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif";
+  const validAddr = BASE_ADDRESS_RE.test(String(address || "").trim());
+
+  if (!validAddr) {
+    const bodySvg = `<rect x="64" y="254" width="1072" height="236" rx="16" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="100" y="332" fill="#c8ff4d" font-family="${mono}" font-size="16" font-weight="700" letter-spacing="1.6">TOP WEEKLY POLYMARKET WHALES</text>
+  <text x="100" y="392" fill="#ece9df" font-family="${sans}" font-size="36" font-weight="700">Inspect Live Open Positions &amp; Unrealized PnL</text>
+  <text x="100" y="444" fill="#5eead4" font-family="${mono}" font-size="20" font-weight="700">Mirror Live on Sharp CLOB V2 · Zero Custody</text>`;
+    return renderOgSvgFrame({
+      badge: "COPY WHALES · CLOB V2",
+      title: "Polymarket Whale Mirror",
+      subtitle: "Live Open Positions · Entry Prices · 1-Click Non-Custodial Mirror",
+      pillText: "COPY WHALES",
+      pillColor: "#c8ff4d",
+      bodySvg,
+      footerLeft: `${host}/copy-whales`,
+      footerRight: "Mirror Live on Sharp CLOB V2"
+    });
+  }
+
+  const addr = String(address).trim().toLowerCase();
+  const shortLabel = shortAddr(addr);
+  const rawName = String(mirror?.name || "").trim();
+  const hasNamedProfile = rawName && rawName.toLowerCase() !== shortLabel.toLowerCase() && rawName.toLowerCase() !== addr;
+  const positions = Array.isArray(mirror?.positions) ? mirror.positions : [];
+  const summary = mirror?.summary || {};
+  const openCount = Number(summary.openPositions ?? positions.length ?? 0);
+  const totalValueUsd = Math.max(0, Number(summary.totalValueUsd || 0));
+  const totalPnl = Number(summary.totalUnrealizedPnlUsd || 0);
+  const pnlColor = totalPnl > 0 ? "#5eead4" : totalPnl < 0 ? "#ff6b6b" : "#ece9df";
+  const topPos = positions[0] || null;
+  const topMarketTitle = topPos
+    ? String(topPos.title || topPos.question || "Active Polymarket Position")
+    : mirror?.degraded
+      ? "Live positions refreshing — open Sharp CLOB V2 to mirror"
+      : "No active open positions right now — open Sharp Copy Whales";
+  const topMarketMeta = topPos
+    ? `${String(topPos.outcome || "Yes")} · ${formatUsd(Math.max(0, Number(topPos.currentValueUsd || 0)))} · Entry ${formatPriceCents(topPos.avgPrice)} → ${formatPriceCents(topPos.curPrice)}`
+    : "Mirror Live on Sharp CLOB V2 · Zero Custody Execution";
+
+  const bodySvg = `<rect x="64" y="246" width="340" height="128" rx="14" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="88" y="282" fill="#999ca2" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.6">OPEN POSITIONS</text>
+  <text x="88" y="344" fill="#c8ff4d" font-family="${mono}" font-size="42" font-weight="800">${svgCleanText(String(openCount), 12)}</text>
+  <rect x="430" y="246" width="340" height="128" rx="14" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="454" y="282" fill="#999ca2" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.6">TOTAL POSITION VALUE</text>
+  <text x="454" y="344" fill="#ece9df" font-family="${mono}" font-size="40" font-weight="800">${svgCleanText(formatUsd(totalValueUsd), 16)}</text>
+  <rect x="796" y="246" width="340" height="128" rx="14" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="820" y="282" fill="#999ca2" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.6">UNREALIZED PNL</text>
+  <text x="820" y="344" fill="${pnlColor}" font-family="${mono}" font-size="40" font-weight="800">${svgCleanText(formatSignedUsd(totalPnl), 16)}</text>
+  <rect x="64" y="394" width="1072" height="114" rx="14" fill="#12151b" stroke="#252932" stroke-width="1.2"/>
+  <text x="88" y="428" fill="#ffb347" font-family="${mono}" font-size="13" font-weight="700" letter-spacing="1.6">TOP MARKET</text>
+  <text x="88" y="466" fill="#ece9df" font-family="${sans}" font-size="25" font-weight="700">${svgCleanText(topMarketTitle, 64)}</text>
+  <text x="88" y="494" fill="#999ca2" font-family="${mono}" font-size="15">${svgCleanText(topMarketMeta, 84)}</text>`;
+
+  return renderOgSvgFrame({
+    badge: "COPY WHALES · LIVE",
+    title: hasNamedProfile ? `${rawName} (${shortLabel})` : shortLabel,
+    subtitle: `Polymarket Whale ${shortLabel} · Mirror Live on Sharp CLOB V2`,
+    pillText: "CLOB V2 MIRROR",
+    pillColor: "#5eead4",
+    bodySvg,
+    footerLeft: `${host}/whale/${shortLabel}`,
+    footerRight: "Mirror Live on Sharp CLOB V2"
   });
 }
 
@@ -9048,7 +9301,7 @@ export async function fetch(request, env = {}, ctx = {}) {
       const addr = rawSegment.toLowerCase();
       let mirror;
       try {
-        mirror = await loadWalletMirror(addr, env, { limit: 25, sortBy: "CURRENT_VALUE", includeRedeemable: false });
+        mirror = await loadWalletMirror(addr, env, { limit: 25, sortBy: "CURRENT_VALUE", includeRedeemable: false, ctx });
       } catch (err) {
         mirror = {
           ok: true,
@@ -9063,6 +9316,74 @@ export async function fetch(request, env = {}, ctx = {}) {
       return new Response(renderWhaleProfilePage(addr, mirror, baseUrl), {
         status: 200,
         headers: { ...HTML_HEADERS, "cache-control": "public, max-age=60" }
+      });
+    }
+
+    if (path === "/og/default.svg") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for OpenGraph images.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      return new Response(renderDefaultOgSvg(baseUrl), {
+        status: 200,
+        headers: OG_SVG_HEADERS
+      });
+    }
+
+    if (path.startsWith("/og/perps/") && path.endsWith(".svg")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for OpenGraph images.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let rawSegment = path.slice("/og/perps/".length, -".svg".length);
+      try {
+        rawSegment = decodeURIComponent(rawSegment);
+      } catch {
+        /* keep raw segment for graceful fallback */
+      }
+      let market = null;
+      if (PERP_SYMBOL_RE.test(rawSegment)) {
+        const reqSym = rawSegment.trim().toUpperCase();
+        try {
+          const perps = await loadPolymarketPerps(env, { useCache: true });
+          const markets = Array.isArray(perps?.markets) ? perps.markets : [];
+          market =
+            markets.find((m) => String(m?.symbol || "").trim().toUpperCase() === reqSym) ||
+            markets.find((m) => String(m?.displaySymbol || "").trim().toUpperCase() === reqSym) ||
+            null;
+        } catch {
+          market = null;
+        }
+      }
+      return new Response(renderPerpOgSvg(market, rawSegment, baseUrl), {
+        status: 200,
+        headers: OG_SVG_HEADERS
+      });
+    }
+
+    if (path.startsWith("/og/whale/") && path.endsWith(".svg")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for OpenGraph images.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let rawSegment = path.slice("/og/whale/".length, -".svg".length);
+      try {
+        rawSegment = decodeURIComponent(rawSegment);
+      } catch {
+        /* keep raw segment for graceful fallback */
+      }
+      let mirror = null;
+      if (BASE_ADDRESS_RE.test(rawSegment)) {
+        const addr = rawSegment.toLowerCase();
+        try {
+          mirror = await loadWalletMirror(addr, env, { limit: 10, sortBy: "CURRENT_VALUE", includeRedeemable: false, ctx });
+        } catch {
+          mirror = { ok: true, address: addr, shortAddress: shortAddr(addr), name: shortAddr(addr), positions: [], degraded: true, summary: { openPositions: 0, totalValueUsd: 0, totalCostUsd: 0, totalUnrealizedPnlUsd: 0 } };
+        }
+      }
+      return new Response(renderWhaleOgSvg(rawSegment, mirror, baseUrl), {
+        status: 200,
+        headers: OG_SVG_HEADERS
       });
     }
 

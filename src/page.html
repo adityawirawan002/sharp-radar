@@ -10,6 +10,13 @@
   <meta property="og:description" content="Follow the money before the crowd. Live whale trades, wallet clusters, and UMA disputes across Polymarket.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sharp.monis.dpdns.org/">
+  <meta property="og:image" content="https://sharp.monis.dpdns.org/og/default.svg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Sharp — Prediction Market Whale Radar &amp; UMA OracleWatch">
+  <meta name="twitter:description" content="Follow the money before the crowd. Live whale trades, wallet clusters, and UMA disputes across Polymarket.">
+  <meta name="twitter:image" content="https://sharp.monis.dpdns.org/og/default.svg">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="canonical" href="https://sharp.monis.dpdns.org/">
   <script type="application/ld+json">
@@ -3242,11 +3249,15 @@
         loadDisputes();
         const qs = new URLSearchParams(window.location.search || "");
         const qTab = (qs.get("tab") || "").toLowerCase();
-        const qWallet = (qs.get("wallet") || qs.get("mirror") || "").trim();
+        const qWallet = (qs.get("whale") || qs.get("wallet") || qs.get("mirror") || "").trim();
         const qSlug = (qs.get("slug") || "").trim();
         if (qTab === "copy" || qWallet) {
+          const validWallet = Boolean(qWallet && /^0x[0-9a-fA-F]{40}$/.test(qWallet));
+          if (validWallet) {
+            state.selectedWallet = qWallet.toLowerCase();
+          }
           setFeedTab("copy");
-          if (qWallet && /^0x[0-9a-fA-F]{40}$/.test(qWallet)) {
+          if (validWallet) {
             loadWalletMirrorUI(qWallet);
           }
         } else if (qTab === "uma" || window.location.hash === "#oraclewatch") {
