@@ -15,6 +15,8 @@ import worker, {
   loadOracleWatch,
   __resetOracleWatchCache,
   __resetLeaderboardCache,
+  loadWalletMirror,
+  prewarmTopWhaleMirrors,
   loadPolymarketPerps,
   __resetPerpsCache,
   normalizeDisputeMarket,
@@ -3868,6 +3870,168 @@ test("Polymarket Perps: GET /api/perps, direct upstream fallback, GET /perps SSR
   } finally {
     globalThis.fetch = origFetch;
     __resetPerpsCache();
+  }
+});
+
+test("GET /api/wallet/mirror degrades gracefully to HTTP 200 on upstream 429/503, serves stale KV up to 24h, prewarms top 5, and serves IndexNow key", async () => {
+  const origFetch = globalThis.fetch;
+  __resetLeaderboardCache();
+  const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
+  const addrA = "0x4bff30af91642dc7d2b19a8664378fe55c45fc26";
+  const addrB = "0x2222222222222222222222222222222222222222";
+
+  try {
+    // 1) Upstream 429 on /v2/positions + 503 on /v2/trades with NO KV snapshot -> polite 1 retry + graceful HTTP 200 degraded response
+    let posAttempts = 0;
+    let tradeAttempts = 0;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith("https://data-api.polymarket.com/v2/positions")) {
+        posAttempts += 1;
+        return new Response("too many requests", { status: 429 });
+      }
+      if (u.startsWith("https://data-api.polymarket.com/v2/trades")) {
+        tradeAttempts += 1;
+        return new Response("service unavailable", { status: 503 });
+      }
+      throw new Error(`unexpected fetch: ${u}`);
+    };
+    const { kv: emptyKv } = makeMockKv();
+    const envNoSnap = { POLY_BUILDER_CODE: activeCode, SHARP_KV: emptyKv };
+    const degradedRes = await worker.fetch(
+      new Request(`https://sharp.monis.dpdns.org/api/wallet/mirror?address=${addrA}&limit=3`),
+      envNoSnap
+    );
+    assert.equal(degradedRes.status, 200);
+    assert.equal(degradedRes.headers.get("cache-control"), "no-store");
+    assert.equal(posAttempts, 2, "expected 1 polite retry on 429");
+    assert.equal(tradeAttempts, 2, "expected 1 polite retry on 503");
+    const degradedBody = await degradedRes.json();
+    assert.equal(degradedBody.ok, true);
+    assert.equal(degradedBody.degraded, true);
+    assert.deepEqual(degradedBody.positions, []);
+    assert.equal(degradedBody.positionCount, 0);
+    assert.equal(degradedBody.warning, "Polymarket Data API temporarily rate-limited; retry shortly");
+    assert.equal(degradedBody.retryAfterSec, 30);
+    assert.equal(degradedBody.builder.builderCodeActive, true);
+
+    // 2) Stale KV hit (6h old, well within 24h TTL) returns HTTP 200 with cached positions when upstream 429s
+    __resetLeaderboardCache();
+    const { kv: staleKv, map: staleMap } = makeMockKv();
+    const staleSavedAt = Date.now() - 6 * 60 * 60 * 1000;
+    const kvKey = `mirror:v1:${addrB}:CURRENT_VALUE:0`;
+    staleMap.set(
+      kvKey,
+      JSON.stringify({
+        savedAt: staleSavedAt,
+        meta: {
+          ok: true,
+          address: addrB,
+          shortAddress: "0x2222…2222",
+          name: "StaleWhale",
+          sortBy: "CURRENT_VALUE",
+          source: "polymarket_v2_positions",
+          summary: {
+            openPositions: 1,
+            totalFetched: 1,
+            redeemableFiltered: 0,
+            totalValueUsd: 1200,
+            totalCostUsd: 1000,
+            totalUnrealizedPnlUsd: 200
+          },
+          updatedAt: new Date(staleSavedAt).toISOString()
+        },
+        positions: [
+          {
+            tokenId: "987654321",
+            title: "Will ETH close above $5k?",
+            outcome: "Yes",
+            size: 2000,
+            curPrice: 0.6,
+            currentValueUsd: 1200,
+            cashPnl: 200
+          }
+        ]
+      })
+    );
+    const envStale = { POLY_BUILDER_CODE: activeCode, SHARP_KV: staleKv };
+    const staleRes = await worker.fetch(
+      new Request(`https://sharp.monis.dpdns.org/api/wallet/mirror?address=${addrB}&limit=5`),
+      envStale
+    );
+    assert.equal(staleRes.status, 200);
+    const staleBody = await staleRes.json();
+    assert.equal(staleBody.ok, true);
+    assert.equal(staleBody.degraded, false);
+    assert.equal(staleBody.stale, true);
+    assert.equal(staleBody.cached, true);
+    assert.equal(staleBody.source, "kv_cache");
+    assert.equal(staleBody.positionCount, 1);
+    assert.equal(staleBody.positions[0].title, "Will ETH close above $5k?");
+
+    // 3) Stale-while-revalidate via ctx.waitUntil serves stale KV immediately without blocking
+    __resetLeaderboardCache();
+    const waitPromises = [];
+    const swrRes = await worker.fetch(
+      new Request(`https://sharp.monis.dpdns.org/api/wallet/mirror?address=${addrB}&limit=5`),
+      envStale,
+      { waitUntil: (p) => waitPromises.push(p) }
+    );
+    assert.equal(swrRes.status, 200);
+    const swrBody = await swrRes.json();
+    assert.equal(swrBody.stale, true);
+    assert.equal(swrBody.revalidating, true);
+    assert.equal(swrBody.positionCount, 1);
+    assert.equal(waitPromises.length, 1);
+    await Promise.all(waitPromises);
+
+    // 4) prewarmTopWhaleMirrors skips <30m fresh entries, bounds to top 5 whales, and stores 24h TTL
+    __resetLeaderboardCache();
+    const { kv: warmKv, map: warmMap } = makeMockKv();
+    const putTtls = [];
+    const trackingKv = {
+      ...warmKv,
+      async put(key, value, opts) {
+        putTtls.push({ key, ttl: opts?.expirationTtl });
+        return warmKv.put(key, value, opts);
+      }
+    };
+    const whales = Array.from({ length: 7 }, (_, i) => ({
+      address: `0x${String(i + 1).repeat(40)}`
+    }));
+    // Mark whale #1 fresh (5 min ago) so it should be skipped
+    const freshAt = Date.now() - 5 * 60 * 1000;
+    warmMap.set(
+      `mirror:v1:${whales[0].address}:CURRENT_VALUE:0`,
+      JSON.stringify({ savedAt: freshAt, meta: { ok: true, address: whales[0].address }, positions: [] })
+    );
+    const warmedAddrs = [];
+    globalThis.fetch = async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname === "/v2/positions") {
+        warmedAddrs.push(u.searchParams.get("user"));
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      throw new Error(`unexpected warm fetch: ${url}`);
+    };
+    const warmStats = await prewarmTopWhaleMirrors(whales, { SHARP_KV: trackingKv }, { retryDelayMs: 1 });
+    assert.equal(warmStats.checked, 5, "bounded to top 5 whales");
+    assert.equal(warmStats.skippedFresh, 1, "skips whale fresh within 30 min");
+    assert.equal(warmStats.warmed, 4, "warms the remaining 4 of top 5 whales");
+    assert.equal(warmedAddrs.length, 4);
+    assert.ok(putTtls.every((p) => p.ttl === 86400), "stores KV snapshots with 24h TTL");
+
+    // 5) GET /a94e7c3f8b214d609e5f1a3c7d82b4e6.txt serves exact IndexNow verification key
+    const idxRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/a94e7c3f8b214d609e5f1a3c7d82b4e6.txt"), envNoSnap);
+    assert.equal(idxRes.status, 200);
+    assert.equal(idxRes.headers.get("content-type"), "text/plain; charset=utf-8");
+    assert.equal(await idxRes.text(), "a94e7c3f8b214d609e5f1a3c7d82b4e6");
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetLeaderboardCache();
   }
 });
 

@@ -32,7 +32,12 @@ const FUNDING_PERPS_PAGE_URL = "https://funding.monis.dpdns.org/polymarket-perps
 const LEADERBOARD_CACHE_TTL_MS = 120_000;
 const LEADERBOARD_KV_TTL_SECONDS = 6 * 60 * 60;
 const WALLET_MIRROR_CACHE_TTL_MS = 120_000;
-const WALLET_MIRROR_KV_TTL_SECONDS = 6 * 60 * 60;
+const WALLET_MIRROR_KV_TTL_SECONDS = 24 * 60 * 60;
+const WALLET_MIRROR_KV_FRESH_MS = 120_000;
+const WALLET_MIRROR_PREWARM_FRESH_MS = 30 * 60 * 1000;
+const WALLET_MIRROR_PREWARM_LIMIT = 5;
+const WALLET_MIRROR_RETRY_DELAY_MS = 350;
+const WALLET_MIRROR_DEGRADED_WARNING = "Polymarket Data API temporarily rate-limited; retry shortly";
 const SNAPSHOT_CACHE_KEY = "snapshot:signals:v1";
 const SNAPSHOT_STALE_MAX_MS = 6 * 60 * 60 * 1000;
 const SNAPSHOT_KV_TTL_SECONDS = 6 * 60 * 60;
@@ -477,6 +482,7 @@ async function fetchJson(url, options = {}) {
     timeout = 9000,
     retries = 0,
     retryDelayMs = SNAPSHOT_RETRY_DELAY_MS,
+    backoffMs = null,
     deadline = null
   } = options;
   for (let attempt = 0; ; attempt += 1) {
@@ -527,10 +533,11 @@ async function fetchJson(url, options = {}) {
         (error?.status === undefined && !(error instanceof SyntaxError));
       const budgetLeft = deadline === null ? Infinity : deadline - Date.now();
       if (attempt >= retries || !retryable || budgetLeft <= 500) throw error;
-      const jitter = Math.floor(Math.random() * Math.max(1, retryDelayMs));
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(retryDelayMs, 100) + jitter)
-      );
+      const waitMs =
+        Number.isFinite(backoffMs) && backoffMs >= 0
+          ? backoffMs
+          : Math.min(retryDelayMs, 100) + Math.floor(Math.random() * Math.max(1, retryDelayMs));
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     } finally {
       clearTimeout(timer);
     }
@@ -1789,7 +1796,7 @@ export function normalizeWalletPosition(raw = {}) {
 
 export async function loadWhaleLeaderboard(
   env = {},
-  { timePeriod = "week", limit = 15, sortBy = "PNL", fetchImpl = globalThis.fetch, useCache = true } = {}
+  { timePeriod = "week", limit = 15, sortBy = "PNL", fetchImpl = globalThis.fetch, useCache = true, ctx = null } = {}
 ) {
   const periodRaw = String(timePeriod || "week").trim().toLowerCase();
   const period = ["day", "week", "month", "all"].includes(periodRaw) ? periodRaw : "week";
@@ -1830,6 +1837,11 @@ export async function loadWhaleLeaderboard(
         kvPut(env, kvKey, JSON.stringify({ whales, updatedAt }), {
           expirationTtl: LEADERBOARD_KV_TTL_SECONDS
         }).catch(() => {});
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(
+            prewarmTopWhaleMirrors(whales, env, { fetchImpl }).catch(() => {})
+          );
+        }
       }
     }
     return {
@@ -1899,10 +1911,119 @@ export async function loadWhaleLeaderboard(
   }
 }
 
+async function readWalletMirrorKv(env, kvKey) {
+  if (!isKvBound(env)) return null;
+  try {
+    const raw = await env.SHARP_KV.get(kvKey);
+    if (!raw) return null;
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (parsed && Array.isArray(parsed.positions) && parsed.meta) {
+      return parsed;
+    }
+  } catch {
+    /* ignore KV read/parse errors */
+  }
+  return null;
+}
+
+function buildDegradedWalletMirror(normalizedAddr, sortKey, nowMs = Date.now()) {
+  return {
+    ok: true,
+    address: normalizedAddr,
+    shortAddress: shortAddr(normalizedAddr),
+    name: shortAddr(normalizedAddr),
+    sortBy: sortKey,
+    source: "degraded_fallback",
+    degraded: true,
+    stale: true,
+    cached: false,
+    count: 0,
+    positionCount: 0,
+    positions: [],
+    summary: {
+      openPositions: 0,
+      totalFetched: 0,
+      redeemableFiltered: 0,
+      totalValueUsd: 0,
+      totalCostUsd: 0,
+      totalUnrealizedPnlUsd: 0
+    },
+    warning: WALLET_MIRROR_DEGRADED_WARNING,
+    retryAfterSec: 30,
+    updatedAt: new Date(nowMs).toISOString()
+  };
+}
+
+export async function prewarmTopWhaleMirrors(
+  whales,
+  env = {},
+  {
+    fetchImpl = globalThis.fetch,
+    nowMs = Date.now(),
+    maxFetches = WALLET_MIRROR_PREWARM_LIMIT,
+    retryDelayMs = WALLET_MIRROR_RETRY_DELAY_MS
+  } = {}
+) {
+  const stats = { checked: 0, warmed: 0, skippedFresh: 0, failed: 0 };
+  if (!isKvBound(env) || !Array.isArray(whales) || whales.length === 0) return stats;
+  const budget = Math.max(0, Math.min(WALLET_MIRROR_PREWARM_LIMIT, Number(maxFetches) || 0));
+  const seen = new Set();
+  let fetches = 0;
+
+  for (const whale of whales) {
+    const rawAddr = typeof whale === "string" ? whale : whale?.address;
+    const addr = String(rawAddr || "").trim().toLowerCase();
+    if (!BASE_ADDRESS_RE.test(addr) || seen.has(addr)) continue;
+    seen.add(addr);
+    if (seen.size > WALLET_MIRROR_PREWARM_LIMIT) break;
+    stats.checked += 1;
+
+    const kvKey = `mirror:v1:${addr}:CURRENT_VALUE:0`;
+    const existing = await readWalletMirrorKv(env, kvKey);
+    const savedAt = Number(existing?.savedAt || Date.parse(existing?.meta?.updatedAt || "") || 0);
+    if (existing && savedAt > 0 && nowMs - savedAt < WALLET_MIRROR_PREWARM_FRESH_MS) {
+      stats.skippedFresh += 1;
+      continue;
+    }
+    if (fetches >= budget) break;
+    fetches += 1;
+    try {
+      const res = await loadWalletMirror(addr, env, {
+        limit: 25,
+        sortBy: "CURRENT_VALUE",
+        includeRedeemable: false,
+        fetchImpl,
+        useCache: false,
+        forceRefresh: true,
+        retryDelayMs
+      });
+      if (res && !res.degraded) {
+        stats.warmed += 1;
+      } else {
+        stats.failed += 1;
+        break;
+      }
+    } catch {
+      stats.failed += 1;
+      break;
+    }
+  }
+  return stats;
+}
+
 export async function loadWalletMirror(
   rawAddress,
   env = {},
-  { limit = 20, sortBy = "CURRENT_VALUE", includeRedeemable = false, fetchImpl = globalThis.fetch, useCache = true } = {}
+  {
+    limit = 20,
+    sortBy = "CURRENT_VALUE",
+    includeRedeemable = false,
+    fetchImpl = globalThis.fetch,
+    useCache = true,
+    forceRefresh = false,
+    ctx = null,
+    retryDelayMs = WALLET_MIRROR_RETRY_DELAY_MS
+  } = {}
 ) {
   const address = String(rawAddress || "").trim();
   if (!BASE_ADDRESS_RE.test(address)) {
@@ -1920,22 +2041,71 @@ export async function loadWalletMirror(
       ? "TOKENS"
       : "CURRENT_VALUE";
   const cacheKey = `${normalizedAddr}:${apiSort}:${includeRedeemable ? 1 : 0}`;
+  const kvKey = `mirror:v1:${cacheKey}`;
   const nowMs = Date.now();
 
   const cached = walletMirrorCache.get(cacheKey);
-  if (useCache && cached && nowMs - cached.at < WALLET_MIRROR_CACHE_TTL_MS && cached.positions.length >= 0) {
+  if (useCache && !forceRefresh && cached && nowMs - cached.at < WALLET_MIRROR_CACHE_TTL_MS && cached.positions.length >= 0) {
     const sliced = cached.positions.slice(0, cap);
     return {
       ...cached.meta,
       count: sliced.length,
+      positionCount: sliced.length,
       positions: sliced,
-      cached: true
+      cached: true,
+      stale: false,
+      degraded: false
     };
+  }
+
+  const kvSaved = isKvBound(env) ? await readWalletMirrorKv(env, kvKey) : null;
+  if (useCache && !forceRefresh && kvSaved) {
+    const savedAt = Number(kvSaved.savedAt || Date.parse(kvSaved.meta?.updatedAt || "") || 0);
+    const ageMs = savedAt > 0 ? Math.max(0, nowMs - savedAt) : Infinity;
+    if (ageMs < WALLET_MIRROR_KV_FRESH_MS) {
+      walletMirrorCache.set(cacheKey, { at: savedAt, positions: kvSaved.positions, meta: kvSaved.meta });
+      const sliced = kvSaved.positions.slice(0, cap);
+      return {
+        ...kvSaved.meta,
+        count: sliced.length,
+        positionCount: sliced.length,
+        positions: sliced,
+        cached: true,
+        stale: false,
+        degraded: false,
+        source: kvSaved.meta?.source || "kv_cache"
+      };
+    }
+    if (ctx && typeof ctx.waitUntil === "function") {
+      walletMirrorCache.set(cacheKey, { at: savedAt || nowMs - WALLET_MIRROR_CACHE_TTL_MS, positions: kvSaved.positions, meta: kvSaved.meta });
+      ctx.waitUntil(
+        loadWalletMirror(normalizedAddr, env, {
+          limit: Math.max(cap, 25),
+          sortBy: sortKey,
+          includeRedeemable,
+          fetchImpl,
+          useCache: false,
+          forceRefresh: true,
+          retryDelayMs
+        }).catch(() => {})
+      );
+      const sliced = kvSaved.positions.slice(0, cap);
+      return {
+        ...kvSaved.meta,
+        count: sliced.length,
+        positionCount: sliced.length,
+        positions: sliced,
+        cached: true,
+        stale: true,
+        degraded: false,
+        revalidating: true,
+        source: "kv_cache"
+      };
+    }
   }
 
   const fetchLimit = Math.min(50, Math.max(cap * 2, 25));
   const url = `${POSITIONS_URL}?user=${encodeURIComponent(normalizedAddr)}&status=OPEN&sort_by=${encodeURIComponent(apiSort)}&sort_direction=DESC&limit=${fetchLimit}`;
-  const kvKey = `mirror:v1:${cacheKey}`;
   let rows = [];
   let source = "polymarket_v2_positions";
   let walletName = shortAddr(normalizedAddr);
@@ -1943,7 +2113,7 @@ export async function loadWalletMirror(
   let upstreamFailed = false;
 
   try {
-    const raw = await fetchJson(url, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
+    const raw = await fetchJson(url, { fetchImpl, timeout: 9000, retries: 1, backoffMs: retryDelayMs });
     rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
     const firstNamed = rows.find((r) => r && (r.name || r.user_name));
     walletName = String(firstNamed?.name || firstNamed?.user_name || "").trim() || shortAddr(normalizedAddr);
@@ -1956,7 +2126,7 @@ export async function loadWalletMirror(
     const tradesUrl = `${TRADES_URL}?user=${encodeURIComponent(normalizedAddr)}&limit=100`;
     let tRows = [];
     try {
-      const tRaw = await fetchJson(tradesUrl, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
+      const tRaw = await fetchJson(tradesUrl, { fetchImpl, timeout: 9000, retries: 1, backoffMs: retryDelayMs });
       tRows = Array.isArray(tRaw) ? tRaw : Array.isArray(tRaw?.data) ? tRaw.data : [];
     } catch {
       upstreamFailed = true;
@@ -2078,24 +2248,32 @@ export async function loadWalletMirror(
   if (upstreamFailed) {
     if (cached) {
       const sliced = cached.positions.slice(0, cap);
-      return { ...cached.meta, count: sliced.length, positions: sliced, cached: true, stale: true };
+      return {
+        ...cached.meta,
+        count: sliced.length,
+        positionCount: sliced.length,
+        positions: sliced,
+        cached: true,
+        stale: true,
+        degraded: false
+      };
     }
-    if (env?.SHARP_KV) {
-      try {
-        const saved = await env.SHARP_KV.get(kvKey, "json");
-        if (saved && Array.isArray(saved.positions) && saved.meta) {
-          walletMirrorCache.set(cacheKey, { at: nowMs, positions: saved.positions, meta: saved.meta });
-          const sliced = saved.positions.slice(0, cap);
-          return { ...saved.meta, count: sliced.length, positions: sliced, cached: true, stale: true, source: "kv_cache" };
-        }
-      } catch {
-        /* ignore KV read errors */
-      }
+    const saved = kvSaved || (await readWalletMirrorKv(env, kvKey));
+    if (saved) {
+      walletMirrorCache.set(cacheKey, { at: nowMs, positions: saved.positions, meta: saved.meta });
+      const sliced = saved.positions.slice(0, cap);
+      return {
+        ...saved.meta,
+        count: sliced.length,
+        positionCount: sliced.length,
+        positions: sliced,
+        cached: true,
+        stale: true,
+        degraded: false,
+        source: "kv_cache"
+      };
     }
-    const err = new Error("Polymarket wallet positions upstream temporarily rate-limited.");
-    err.status = 503;
-    err.code = "upstream_unavailable";
-    throw err;
+    return buildDegradedWalletMirror(normalizedAddr, sortKey, nowMs);
   }
 
   const openOnly = allNormalized.filter((p) => p.status === "OPEN" && !p.redeemable);
@@ -2136,9 +2314,9 @@ export async function loadWalletMirror(
 
   if (walletMirrorCache.size > 200) walletMirrorCache.clear();
   walletMirrorCache.set(cacheKey, { at: nowMs, positions: chosen, meta });
-  if (env?.SHARP_KV) {
+  if (isKvBound(env)) {
     try {
-      await env.SHARP_KV.put(kvKey, JSON.stringify({ meta, positions: chosen }), {
+      await env.SHARP_KV.put(kvKey, JSON.stringify({ meta, positions: chosen, savedAt: nowMs }), {
         expirationTtl: WALLET_MIRROR_KV_TTL_SECONDS
       });
     } catch {
@@ -2150,17 +2328,20 @@ export async function loadWalletMirror(
   return {
     ...meta,
     count: sliced.length,
+    positionCount: sliced.length,
     positions: sliced,
-    cached: false
+    cached: false,
+    stale: false,
+    degraded: false
   };
 }
 
-async function handleWhaleLeaderboard(request, env) {
+async function handleWhaleLeaderboard(request, env, ctx = null) {
   const url = new URL(request.url);
   const timePeriod = url.searchParams.get("timePeriod") || url.searchParams.get("period") || "week";
   const sortBy = url.searchParams.get("sortBy") || url.searchParams.get("sort_by") || "PNL";
   const limit = intParam(url.searchParams.get("limit"), 15, 1, 25);
-  const data = await loadWhaleLeaderboard(env, { timePeriod, limit, sortBy });
+  const data = await loadWhaleLeaderboard(env, { timePeriod, limit, sortBy, ctx });
   return jsonResponse(
     {
       ok: true,
@@ -2180,7 +2361,7 @@ async function handleWhaleLeaderboard(request, env) {
   );
 }
 
-async function handleWalletMirror(request, env) {
+async function handleWalletMirror(request, env, ctx = null) {
   const url = new URL(request.url);
   const address = (url.searchParams.get("address") || url.searchParams.get("wallet") || "").trim();
   if (!BASE_ADDRESS_RE.test(address)) {
@@ -2195,24 +2376,31 @@ async function handleWalletMirror(request, env) {
   const includeRedeemable =
     url.searchParams.get("includeRedeemable") === "1" || url.searchParams.get("includeRedeemable") === "true";
   try {
-    const mirror = await loadWalletMirror(address, env, { limit, sortBy, includeRedeemable });
+    const mirror = await loadWalletMirror(address, env, { limit, sortBy, includeRedeemable, ctx });
+    const positionCount = Array.isArray(mirror.positions) ? mirror.positions.length : 0;
     return jsonResponse(
       {
         ...mirror,
+        positionCount,
         version: VERSION,
         builder: getBuilderConfig(env)
       },
       200,
-      { "cache-control": "public, max-age=20" }
+      { "cache-control": mirror.degraded ? "no-store" : "public, max-age=20" }
     );
   } catch (err) {
-    if (err?.status && err?.code) {
+    if (err?.status === 400 && err?.code) {
       return errorResponse(err.status, err.code, err.message);
     }
-    return errorResponse(
-      503,
-      "mirror_upstream_unavailable",
-      `Polymarket positions API temporarily unavailable: ${String(err?.message || err).slice(0, 140)}`
+    const degraded = buildDegradedWalletMirror(address.toLowerCase(), String(sortBy || "CURRENT_VALUE").trim().toUpperCase());
+    return jsonResponse(
+      {
+        ...degraded,
+        version: VERSION,
+        builder: getBuilderConfig(env)
+      },
+      200,
+      { "cache-control": "no-store" }
     );
   }
 }
@@ -4594,6 +4782,7 @@ export async function scheduled(event = {}, env = {}, ctx = {}) {
     umaDuplicatesSkipped: 0,
     publicChannelPosted: false,
     publicChannelRateLimited: false,
+    whaleMirrorsPrewarmed: 0,
     errors: []
   };
 
@@ -4779,6 +4968,19 @@ export async function scheduled(event = {}, env = {}, ctx = {}) {
         }
         break;
       }
+    }
+  }
+
+  // Politely pre-warm top 5 ranked whale wallet mirrors into SHARP_KV (<= 5 fetches, skips fresh < 30m).
+  if (isKvBound(env)) {
+    try {
+      const lb = await loadWhaleLeaderboard(env, { timePeriod: "week", limit: WALLET_MIRROR_PREWARM_LIMIT, sortBy: "PNL" });
+      if (Array.isArray(lb?.whales) && lb.whales.length > 0) {
+        const warm = await prewarmTopWhaleMirrors(lb.whales, env);
+        summary.whaleMirrorsPrewarmed = warm.warmed;
+      }
+    } catch {
+      /* best-effort mirror pre-warming; never fail cron tick */
     }
   }
 
@@ -8556,14 +8758,14 @@ export async function fetch(request, env = {}, ctx = {}) {
       if (request.method !== "GET") {
         return errorResponse(405, "method_not_allowed", "Use GET for the whale leaderboard.");
       }
-      return await handleWhaleLeaderboard(request, env);
+      return await handleWhaleLeaderboard(request, env, ctx);
     }
 
     if (path === "/api/wallet/mirror") {
       if (request.method !== "GET") {
         return errorResponse(405, "method_not_allowed", "Use GET for wallet position mirroring.");
       }
-      return await handleWalletMirror(request, env);
+      return await handleWalletMirror(request, env, ctx);
     }
 
     if (path === "/api/builder/config") {
@@ -8738,6 +8940,9 @@ export async function fetch(request, env = {}, ctx = {}) {
     }
     if (path === "/e4c9a17b3f5248d0a6e18c4b9d20f73a.txt") {
       return textResponse("e4c9a17b3f5248d0a6e18c4b9d20f73a", "text/plain");
+    }
+    if (path === "/a94e7c3f8b214d609e5f1a3c7d82b4e6.txt") {
+      return textResponse("a94e7c3f8b214d609e5f1a3c7d82b4e6", "text/plain");
     }
     if (path === "/sitemap.xml") {
       const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
