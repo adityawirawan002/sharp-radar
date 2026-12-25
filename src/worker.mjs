@@ -26,7 +26,8 @@ const UMA_PROPOSED_URL =
 const UMA_CACHE_SECONDS = 30;
 const LEADERBOARD_CACHE_TTL_MS = 120_000;
 const LEADERBOARD_KV_TTL_SECONDS = 6 * 60 * 60;
-const WALLET_MIRROR_CACHE_TTL_MS = 30_000;
+const WALLET_MIRROR_CACHE_TTL_MS = 120_000;
+const WALLET_MIRROR_KV_TTL_SECONDS = 6 * 60 * 60;
 const SNAPSHOT_CACHE_KEY = "snapshot:signals:v1";
 const SNAPSHOT_STALE_MAX_MS = 6 * 60 * 60 * 1000;
 const SNAPSHOT_KV_TTL_SECONDS = 6 * 60 * 60;
@@ -1929,10 +1930,12 @@ export async function loadWalletMirror(
 
   const fetchLimit = Math.min(50, Math.max(cap * 2, 25));
   const url = `${POSITIONS_URL}?user=${encodeURIComponent(normalizedAddr)}&status=OPEN&sort_by=${encodeURIComponent(apiSort)}&sort_direction=DESC&limit=${fetchLimit}`;
+  const kvKey = `mirror:v1:${cacheKey}`;
   let rows = [];
   let source = "polymarket_v2_positions";
   let walletName = shortAddr(normalizedAddr);
   let allNormalized = [];
+  let upstreamFailed = false;
 
   try {
     const raw = await fetchJson(url, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
@@ -1946,8 +1949,13 @@ export async function loadWalletMirror(
     // Fallback when /v2/positions is edge-rate-limited (e.g. HTTP 429): reconstruct active positions from /v2/trades?user=... + live Gamma prices
     source = "polymarket_v2_trades_fallback";
     const tradesUrl = `${TRADES_URL}?user=${encodeURIComponent(normalizedAddr)}&limit=100`;
-    const tRaw = await fetchJson(tradesUrl, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
-    const tRows = Array.isArray(tRaw) ? tRaw : Array.isArray(tRaw?.data) ? tRaw.data : [];
+    let tRows = [];
+    try {
+      const tRaw = await fetchJson(tradesUrl, { fetchImpl, timeout: 9000, retries: 1, retryDelayMs: 200 });
+      tRows = Array.isArray(tRaw) ? tRaw : Array.isArray(tRaw?.data) ? tRaw.data : [];
+    } catch {
+      upstreamFailed = true;
+    }
     const firstNamed = tRows.find((r) => r && (r.name || r.user_name || r.pseudonym));
     walletName = String(firstNamed?.name || firstNamed?.user_name || firstNamed?.pseudonym || "").trim() || shortAddr(normalizedAddr);
 
@@ -2062,6 +2070,29 @@ export async function loadWalletMirror(
     }
   }
 
+  if (upstreamFailed) {
+    if (cached) {
+      const sliced = cached.positions.slice(0, cap);
+      return { ...cached.meta, count: sliced.length, positions: sliced, cached: true, stale: true };
+    }
+    if (env?.SHARP_KV) {
+      try {
+        const saved = await env.SHARP_KV.get(kvKey, "json");
+        if (saved && Array.isArray(saved.positions) && saved.meta) {
+          walletMirrorCache.set(cacheKey, { at: nowMs, positions: saved.positions, meta: saved.meta });
+          const sliced = saved.positions.slice(0, cap);
+          return { ...saved.meta, count: sliced.length, positions: sliced, cached: true, stale: true, source: "kv_cache" };
+        }
+      } catch {
+        /* ignore KV read errors */
+      }
+    }
+    const err = new Error("Polymarket wallet positions upstream temporarily rate-limited.");
+    err.status = 503;
+    err.code = "upstream_unavailable";
+    throw err;
+  }
+
   const openOnly = allNormalized.filter((p) => p.status === "OPEN" && !p.redeemable);
   const chosen = includeRedeemable ? allNormalized : openOnly;
 
@@ -2100,6 +2131,15 @@ export async function loadWalletMirror(
 
   if (walletMirrorCache.size > 200) walletMirrorCache.clear();
   walletMirrorCache.set(cacheKey, { at: nowMs, positions: chosen, meta });
+  if (env?.SHARP_KV) {
+    try {
+      await env.SHARP_KV.put(kvKey, JSON.stringify({ meta, positions: chosen }), {
+        expirationTtl: WALLET_MIRROR_KV_TTL_SECONDS
+      });
+    } catch {
+      /* best-effort KV cache write */
+    }
+  }
 
   const sliced = chosen.slice(0, cap);
   return {

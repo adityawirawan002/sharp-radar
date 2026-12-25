@@ -1431,7 +1431,7 @@
 
       async function selectFirstActiveWhale(whales) {
         if (!Array.isArray(whales) || !whales.length || state.selectedWallet) return;
-        const candidates = whales.slice(0, 8);
+        const candidates = whales.slice(0, 5);
         for (const w of candidates) {
           if (state.selectedWallet) return;
           try {
@@ -1448,7 +1448,7 @@
               return;
             }
           } catch {
-            /* continue probing next top whale */
+            break;
           }
         }
         if (!state.selectedWallet) {
