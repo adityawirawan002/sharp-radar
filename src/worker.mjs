@@ -10,10 +10,10 @@
  * PAGE_HTML assignment below.
  */
 
-const VERSION = "2.2.0";
+const VERSION = "2.3.0";
 const SERVICE = "sharp";
 const BASE_URL = "https://sharp.monis.dpdns.org";
-const USER_AGENT = `Sharp/2.2 (+${BASE_URL})`;
+const USER_AGENT = `Sharp/2.3 (+${BASE_URL})`;
 
 const TRADES_URL = "https://data-api.polymarket.com/v2/trades";
 const LEADERBOARD_URL = "https://data-api.polymarket.com/v2/leaderboard";
@@ -6003,6 +6003,569 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 </svg>`;
 
 /* ------------------------------------------------------------------ */
+/* Programmatic SEO Pages & Dynamic Sitemap (v2.3.0)                  */
+/* ------------------------------------------------------------------ */
+
+export function escHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escXml(value) {
+  return escHtml(value);
+}
+
+function safeJsonLd(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function formatSignedUsd(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num)) return "$0";
+  const sign = num > 0 ? "+" : num < 0 ? "-" : "";
+  const abs = Math.abs(num);
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+function formatPriceCents(p) {
+  const n = Number(p || 0);
+  if (!Number.isFinite(n)) return "0.0¢";
+  return `${(n * 100).toFixed(1)}¢`;
+}
+
+const SEO_PAGE_CSS = `
+:root{--bg:#08090a;--panel:#0e0f11;--panel2:#13151a;--line:#24262b;--soft:rgba(255,255,255,.07);--text:#ece9df;--muted:#999ca2;--dim:#72767e;--acid:#c8ff4d;--amber:#ffb347;--red:#ff6b6b;--green:#5eead4;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:var(--text);background:radial-gradient(1000px 520px at 8% -10%,rgba(200,255,77,.09),transparent 62%),radial-gradient(840px 480px at 95% -5%,rgba(255,179,71,.07),transparent 58%),var(--bg);font-family:var(--sans);line-height:1.55;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 24px;border-bottom:1px solid var(--soft);background:rgba(8,9,10,.86);backdrop-filter:blur(14px);flex-wrap:wrap}
+.brand{display:inline-flex;align-items:center;gap:10px;font-family:var(--mono);font-size:12px;letter-spacing:.2em;font-weight:700}
+.brand-dot{width:10px;height:10px;border-radius:3px;background:var(--acid);box-shadow:0 0 12px rgba(200,255,77,.5)}
+.nav{display:flex;gap:16px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.nav a:hover,.nav a.active{color:var(--acid)}
+.wrap{max-width:1160px;margin:0 auto;padding:34px 24px 64px}
+.eyebrow{display:inline-block;font-family:var(--mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--acid);border:1px solid rgba(200,255,77,.28);background:rgba(200,255,77,.07);padding:4px 10px;border-radius:999px;margin-bottom:14px}
+h1{margin:0 0 12px;font-size:clamp(28px,4.2vw,44px);line-height:1.08;letter-spacing:-.03em}
+.lede{color:var(--muted);max-width:68ch;margin:0 0 22px;font-size:15.5px}
+.cta-row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:0 0 24px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:8px;font-size:13.5px;font-weight:600;border:1px solid var(--line);background:var(--panel2);color:var(--text);transition:border-color .15s ease,transform .12s ease}
+.btn:hover{border-color:var(--acid)}
+.btn.primary{background:var(--acid);color:#08090a;border-color:var(--acid)}
+.btn.primary:hover{background:#d7ff78;border-color:#d7ff78}
+.btn.sm{padding:6px 11px;font-size:12px;border-radius:6px}
+.cli{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 26px;font-family:var(--mono);font-size:12.5px;color:#d8f89a;overflow-x:auto;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.cli span{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.12em}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:0 0 26px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.kpi b{display:block;font-family:var(--mono);font-size:20px;color:var(--text);margin-bottom:2px}
+.kpi span{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted)}
+.notice{background:rgba(255,179,71,.08);border:1px solid rgba(255,179,71,.3);color:#ffd28e;border-radius:10px;padding:12px 16px;margin:0 0 20px;font-size:13.5px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:24px}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--soft);vertical-align:middle}
+th{font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);background:var(--panel2);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+tr:hover td{background:rgba(255,255,255,.02)}
+.mono{font-family:var(--mono)}
+.pos{color:var(--acid)}
+.neg{color:var(--red)}
+.muted{color:var(--muted)}
+.badge{display:inline-block;padding:3px 8px;border-radius:999px;font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.badge.disputed{background:rgba(255,107,107,.14);color:var(--red);border:1px solid rgba(255,107,107,.35)}
+.badge.proposed{background:rgba(255,179,71,.14);color:var(--amber);border:1px solid rgba(255,179,71,.35)}
+.badge.outcome{background:rgba(200,255,77,.12);color:var(--acid);border:1px solid rgba(200,255,77,.28)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.flags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.flag{font-family:var(--mono);font-size:10.5px;color:var(--muted);border:1px solid var(--line);padding:2px 6px;border-radius:4px}
+.addr-pill{display:inline-block;font-family:var(--mono);font-size:12.5px;color:var(--muted);background:var(--panel);border:1px solid var(--line);padding:6px 10px;border-radius:8px;word-break:break-all;margin-bottom:16px}
+.foot{margin-top:44px;padding-top:20px;border-top:1px solid var(--soft);display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.foot a:hover{color:var(--acid)}
+`;
+
+function renderSeoShell({
+  title,
+  description,
+  canonical,
+  ogType = "website",
+  jsonLd,
+  activeNav = "",
+  bodyHtml,
+  baseUrl = BASE_URL
+}) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>${escHtml(title)}</title>
+  <meta name="description" content="${escHtml(description)}">
+  <meta name="theme-color" content="#08090a">
+  <link rel="canonical" href="${escHtml(canonical)}">
+  <meta property="og:title" content="${escHtml(title)}">
+  <meta property="og:description" content="${escHtml(description)}">
+  <meta property="og:type" content="${escHtml(ogType)}">
+  <meta property="og:url" content="${escHtml(canonical)}">
+  <meta property="og:site_name" content="Sharp Radar">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="${escHtml(title)}">
+  <meta name="twitter:description" content="${escHtml(description)}">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
+  <style>${SEO_PAGE_CSS}</style>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/"><span class="brand-dot"></span>SHARP RADAR</a>
+    <nav class="nav" aria-label="Primary">
+      <a href="/"${activeNav === "home" ? ' class="active"' : ""}>Live Feed</a>
+      <a href="/copy-whales"${activeNav === "copy-whales" ? ' class="active"' : ""}>Copy Whales</a>
+      <a href="/uma-disputes"${activeNav === "uma-disputes" ? ' class="active"' : ""}>UMA Disputes</a>
+      <a href="/tma">Telegram Mini App</a>
+      <a href="/llms.txt">API &amp; MCP</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    ${bodyHtml}
+    <footer class="foot">
+      <span>Sharp Radar v${escHtml(VERSION)} · Public read-only Polymarket intelligence &amp; non-custodial CLOB V2 execution. Not financial advice.</span>
+      <span class="actions">
+        <a href="/">Dashboard</a>
+        <a href="/copy-whales">Top Whales</a>
+        <a href="/uma-disputes">UMA Disputes</a>
+        <a href="/sitemap.xml">Sitemap</a>
+        <a href="https://route.monis.dpdns.org/" rel="noopener">AgentRoute Bridge</a>
+      </span>
+    </footer>
+  </main>
+</body>
+</html>`;
+}
+
+function renderCopyWhalesPage(lb, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const whales = Array.isArray(lb?.whales) ? lb.whales.slice(0, 15) : [];
+  const totalPnl = whales.reduce((sum, w) => sum + Number(w.pnlUsd || 0), 0);
+  const totalVol = whales.reduce((sum, w) => sum + Number(w.volumeUsd || 0), 0);
+  const canonical = `${base}/copy-whales`;
+  const title = "Top 15 Weekly Polymarket Whales — Copy Trade Leaderboard | Sharp Radar";
+  const description =
+    "Live Top 15 weekly Polymarket whales ranked by PnL. Inspect open positions and 1-click mirror trades on Sharp CLOB V2 with zero custody.";
+
+  const rowsHtml = whales.length
+    ? whales
+        .map((w, idx) => {
+          const rank = Number(w.rank || idx + 1);
+          const addr = String(w.address || "").toLowerCase();
+          const validAddr = BASE_ADDRESS_RE.test(addr);
+          const pnl = Number(w.pnlUsd || 0);
+          const vol = Number(w.volumeUsd || 0);
+          const profileHref = validAddr ? `/whale/${encodeURIComponent(addr)}` : "/copy-whales";
+          const mirrorHref = validAddr
+            ? `/?tab=copy&wallet=${encodeURIComponent(addr)}`
+            : "/?tab=copy";
+          const nameLabel = escHtml(w.name || shortAddr(addr) || `Whale #${rank}`);
+          const shortLabel = escHtml(w.shortAddress || shortAddr(addr) || "—");
+          return `<tr>
+            <td class="mono">#${rank}</td>
+            <td>
+              <div><a href="${profileHref}" style="font-weight:600">${nameLabel}</a>${w.verified ? ' <span class="badge outcome">Verified</span>' : ""}</div>
+              <div class="mono muted" style="font-size:12px">${shortLabel}</div>
+            </td>
+            <td class="mono ${pnl >= 0 ? "pos" : "neg"}">${escHtml(formatSignedUsd(pnl))}</td>
+            <td class="mono">${escHtml(formatUsd(Math.max(0, vol)))}</td>
+            <td>
+              <div class="actions">
+                <a class="btn sm" href="${profileHref}">Positions</a>
+                <a class="btn sm primary" href="${mirrorHref}">⚡ Mirror / Quick Trade on Sharp CLOB V2</a>
+              </div>
+            </td>
+          </tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="5" class="muted">Leaderboard upstream is refreshing. Open the live dashboard to retry or query via CLI.</td></tr>`;
+
+  const warningBanner = lb?.warning
+    ? `<div class="notice">${escHtml(lb.warning)}</div>`
+    : "";
+
+  const bodyHtml = `
+    <span class="eyebrow">Polymarket Weekly Leaderboard · Copy Whales</span>
+    <h1>Top 15 Weekly Polymarket Whales</h1>
+    <p class="lede">Live weekly Polymarket PnL leaders sourced directly from Polymarket Data API v2. Inspect any whale's open positions or 1-click mirror into non-custodial Sharp CLOB V2 execution.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="/?tab=copy">⚡ Mirror / Quick Trade on Sharp CLOB V2</a>
+      <a class="btn" href="/uma-disputes">⚖️ View UMA Disputes</a>
+      <a class="btn" href="/tma">📱 Open Telegram Mini App</a>
+    </div>
+    <div class="cli">
+      <code>npx @moni73/sharp-poly-cli top-whales</code>
+      <span>Terminal / Agent CLI</span>
+    </div>
+    ${warningBanner}
+    <section class="kpis" aria-label="Leaderboard summary">
+      <div class="kpi"><b>${whales.length}</b><span>Weekly Whales Ranked</span></div>
+      <div class="kpi"><b class="${totalPnl >= 0 ? "pos" : "neg"}">${escHtml(formatSignedUsd(totalPnl))}</b><span>Combined Weekly PnL</span></div>
+      <div class="kpi"><b>${escHtml(formatUsd(Math.max(0, totalVol)))}</b><span>Combined Weekly Volume</span></div>
+      <div class="kpi"><b>${escHtml(lb?.updatedAt ? lb.updatedAt.slice(0, 19).replace("T", " ") + " UTC" : "Live")}</b><span>Last Updated</span></div>
+    </section>
+    <section class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Whale Wallet</th>
+              <th>Weekly PnL</th>
+              <th>Weekly Volume</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: "Sharp Radar — Top Weekly Polymarket Whales",
+    applicationCategory: "FinanceApplication",
+    operatingSystem: "Web",
+    url: canonical,
+    description,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" }
+  };
+
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "website",
+    jsonLd,
+    activeNav: "copy-whales",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
+function renderUmaDisputesPage(watch, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const opportunities = Array.isArray(watch?.opportunities) ? watch.opportunities.slice(0, 40) : [];
+  const summary = watch?.summary || {
+    total: opportunities.length,
+    disputedCount: opportunities.filter((m) => m.status === "disputed").length,
+    proposedCount: opportunities.filter((m) => m.status === "proposed").length,
+    totalVolumeUsd: 0,
+    highTensionCount: 0
+  };
+  const canonical = `${base}/uma-disputes`;
+  const title = "Active Polymarket UMA Optimistic Oracle Disputes & Risk Scores | Sharp Radar";
+  const description =
+    "Track live Polymarket UMA Optimistic Oracle disputes, 2-hour challenge windows, dispute risk scores (0-100), and 1-click Quick Trade on Sharp CLOB V2.";
+
+  const rowsHtml = opportunities.length
+    ? opportunities
+        .map((m) => {
+          const status = String(m.status || "proposed").toLowerCase();
+          const badgeClass = status === "disputed" ? "disputed" : "proposed";
+          const score = Number(m.disputeScore || 0);
+          const slug = String(m.slug || "").trim();
+          const tradeHref = slug ? `/?slug=${encodeURIComponent(slug)}` : "/?tab=uma";
+          const flagsHtml = Array.isArray(m.flags) && m.flags.length
+            ? `<div class="flags">${m.flags.map((f) => `<span class="flag">${escHtml(f)}</span>`).join("")}</div>`
+            : "";
+          return `<tr>
+            <td><span class="badge ${badgeClass}">${escHtml(status)}</span></td>
+            <td class="mono"><strong class="${score >= 65 ? "neg" : "pos"}">${score}/100</strong></td>
+            <td>
+              <div style="font-weight:600">${escHtml(m.question || "Untitled UMA market")}</div>
+              ${flagsHtml}
+            </td>
+            <td class="mono">YES ${escHtml(formatPriceCents(m.yesPrice))} / NO ${escHtml(formatPriceCents(m.noPrice))}</td>
+            <td class="mono">${escHtml(Number(m.challengeSpreadPct || 0).toFixed(1))}%</td>
+            <td class="mono">${escHtml(formatUsd(Math.max(0, Number(m.volumeUsd || 0))))}</td>
+            <td>
+              <div class="actions">
+                <a class="btn sm primary" href="${tradeHref}">⚡ Quick Trade</a>
+              </div>
+            </td>
+          </tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="7" class="muted">No active UMA disputed or proposed markets reported right now. Check the live dashboard or CLI for real-time updates.</td></tr>`;
+
+  const warningBanner = watch?.warning
+    ? `<div class="notice">${escHtml(watch.warning)}</div>`
+    : "";
+
+  const bodyHtml = `
+    <span class="eyebrow">UMA Optimistic Oracle · OracleWatch</span>
+    <h1>Active Polymarket UMA Disputes</h1>
+    <p class="lede">Real-time tracking of Polymarket UMA Optimistic Oracle proposals, 2-hour challenge windows, multi-round disputes, and scored book tension. Jump straight into non-custodial Quick Trade execution.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="/?tab=uma">⚡ Mirror / Quick Trade on Sharp CLOB V2</a>
+      <a class="btn" href="/copy-whales">🐋 Top 15 Weekly Whales</a>
+      <a class="btn" href="/api/disputes">JSON API</a>
+    </div>
+    <div class="cli">
+      <code>npx @moni73/sharp-poly-cli uma</code>
+      <span>Terminal / Agent CLI</span>
+    </div>
+    ${warningBanner}
+    <section class="kpis" aria-label="UMA summary">
+      <div class="kpi"><b class="neg">${Number(summary.disputedCount || 0)}</b><span>Active Disputed</span></div>
+      <div class="kpi"><b>${Number(summary.proposedCount || 0)}</b><span>Proposed Windows</span></div>
+      <div class="kpi"><b>${Number(summary.highTensionCount || 0)}</b><span>High Tension Books</span></div>
+      <div class="kpi"><b>${escHtml(formatUsd(Math.max(0, Number(summary.totalVolumeUsd || 0))))}</b><span>Tracked Volume</span></div>
+    </section>
+    <section class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Risk Score</th>
+              <th>Market Question</th>
+              <th>YES / NO</th>
+              <th>Spread</th>
+              <th>Volume</th>
+              <th>Trade</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    name: "Sharp Radar — Polymarket UMA Optimistic Oracle Disputes",
+    applicationCategory: "FinanceApplication",
+    operatingSystem: "Web",
+    url: canonical,
+    description,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" }
+  };
+
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "website",
+    jsonLd,
+    activeNav: "uma-disputes",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
+function renderWhaleProfilePage(address, mirror, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const addr = String(address || "").toLowerCase();
+  const displayName = String(mirror?.name || shortAddr(addr) || addr);
+  const positions = Array.isArray(mirror?.positions) ? mirror.positions : [];
+  const summary = mirror?.summary || {
+    openPositions: positions.length,
+    totalValueUsd: 0,
+    totalCostUsd: 0,
+    totalUnrealizedPnlUsd: 0
+  };
+  const canonical = `${base}/whale/${addr}`;
+  const mirrorDeepLink = `/?tab=copy&wallet=${encodeURIComponent(addr)}`;
+  const title = `${displayName} (${shortAddr(addr)}) — Polymarket Whale Positions & PnL | Sharp Radar`;
+  const description = `Inspect live Polymarket open positions, entry prices, and unrealized PnL for whale ${displayName} (${shortAddr(addr)}), and mirror positions 1-click on Sharp CLOB V2.`;
+
+  const rowsHtml = positions.length
+    ? positions
+        .map((p) => {
+          const pnl = Number(p.cashPnl || 0);
+          const pct = Number(p.percentPnl || 0);
+          const tradeHref = p.slug
+            ? `/?slug=${encodeURIComponent(p.slug)}&outcome=${encodeURIComponent(p.outcome || "Yes")}`
+            : mirrorDeepLink;
+          return `<tr>
+            <td>
+              <div style="font-weight:600">${escHtml(p.title || p.question || "Polymarket Market")}</div>
+              ${p.endDate ? `<div class="mono muted" style="font-size:11.5px">Ends ${escHtml(String(p.endDate).slice(0, 10))}</div>` : ""}
+            </td>
+            <td><span class="badge outcome">${escHtml(p.outcome || "Yes")}</span></td>
+            <td class="mono">${escHtml(Number(p.size || 0).toLocaleString("en-US", { maximumFractionDigits: 2 }))}</td>
+            <td class="mono">${escHtml(formatPriceCents(p.avgPrice))} → ${escHtml(formatPriceCents(p.curPrice))}</td>
+            <td class="mono">${escHtml(formatUsd(Math.max(0, Number(p.currentValueUsd || 0))))}</td>
+            <td class="mono ${pnl >= 0 ? "pos" : "neg"}">${escHtml(formatSignedUsd(pnl))} (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%)</td>
+            <td>
+              <a class="btn sm primary" href="${tradeHref}">⚡ Quick Trade</a>
+            </td>
+          </tr>`;
+        })
+        .join("\n")
+    : `<tr><td colspan="7" class="muted">No active open positions returned right now. Launch the live Mirror drawer on Sharp CLOB V2 to inspect recent fills.</td></tr>`;
+
+  const warningBanner = mirror?.warning
+    ? `<div class="notice">${escHtml(mirror.warning)}</div>`
+    : "";
+
+  const totalPnl = Number(summary.totalUnrealizedPnlUsd || 0);
+  const bodyHtml = `
+    <span class="eyebrow">Polymarket Whale Profile · Live Open Positions</span>
+    <h1>${escHtml(displayName)}</h1>
+    <div class="addr-pill">${escHtml(addr)}</div>
+    <p class="lede">Live server-rendered Polymarket open positions, average entry prices, mark-to-market value, and unrealized PnL. Mirror any position non-custodially with Sharp CLOB V2.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="${mirrorDeepLink}">⚡ Mirror Positions on Sharp CLOB V2</a>
+      <a class="btn" href="/copy-whales">← Top 15 Weekly Whales</a>
+      <a class="btn" href="/tma?tab=copy&amp;wallet=${encodeURIComponent(addr)}">📱 Open in Telegram</a>
+    </div>
+    <div class="cli">
+      <code>npx @moni73/sharp-poly-cli mirror ${escHtml(addr)}</code>
+      <span>Terminal / Agent CLI</span>
+    </div>
+    ${warningBanner}
+    <section class="kpis" aria-label="Wallet portfolio summary">
+      <div class="kpi"><b>${Number(summary.openPositions ?? positions.length)}</b><span>Open Positions</span></div>
+      <div class="kpi"><b>${escHtml(formatUsd(Math.max(0, Number(summary.totalValueUsd || 0))))}</b><span>Current Value</span></div>
+      <div class="kpi"><b>${escHtml(formatUsd(Math.max(0, Number(summary.totalCostUsd || 0))))}</b><span>Entry Cost</span></div>
+      <div class="kpi"><b class="${totalPnl >= 0 ? "pos" : "neg"}">${escHtml(formatSignedUsd(totalPnl))}</b><span>Unrealized PnL</span></div>
+    </section>
+    <section class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Market</th>
+              <th>Outcome</th>
+              <th>Shares</th>
+              <th>Avg → Now</th>
+              <th>Value</th>
+              <th>Unrealized PnL</th>
+              <th>Mirror</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "ProfilePage",
+    name: title,
+    url: canonical,
+    description,
+    mainEntity: {
+      "@type": "Person",
+      name: displayName,
+      identifier: addr
+    }
+  };
+
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "profile",
+    jsonLd,
+    activeNav: "copy-whales",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
+function renderWhaleInvalidPage(rawSegment, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const canonical = `${base}/copy-whales`;
+  const title = "Invalid Polymarket Wallet Address | Sharp Radar";
+  const description = "Wallet address must be a valid 42-character Polygon/EVM hex address (0x followed by 40 hex characters).";
+  const bodyHtml = `
+    <span class="eyebrow">400 · Invalid Wallet Address</span>
+    <h1>Invalid Polymarket Wallet Address</h1>
+    <p class="lede">The address <code>${escHtml(rawSegment || "(empty)")}</code> is not a valid 0x-prefixed 40-hex Polygon wallet address. Browse the live Top 15 Weekly Whales directory to pick a verified trader.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="/copy-whales">🐋 Browse Top 15 Weekly Whales</a>
+      <a class="btn" href="/">← Back to Sharp Dashboard</a>
+    </div>`;
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "website",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "Sharp Radar",
+      url: base
+    },
+    activeNav: "copy-whales",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
+async function buildDynamicSitemapXml(env = {}, baseUrl = BASE_URL) {
+  const base = String(env.PUBLIC_BASE_URL || baseUrl || BASE_URL).replace(/\/+$/, "");
+  const entries = [
+    { loc: `${base}/`, changefreq: "hourly", priority: "1.0" },
+    { loc: `${base}/copy-whales`, changefreq: "hourly", priority: "0.9" },
+    { loc: `${base}/uma-disputes`, changefreq: "hourly", priority: "0.9" },
+    { loc: `${base}/tma`, changefreq: "daily", priority: "0.7" }
+  ];
+  const seen = new Set();
+  let timerId = null;
+  try {
+    const timeoutPromise = new Promise((_, reject) => {
+      timerId = setTimeout(() => reject(new Error("sitemap_leaderboard_timeout")), 3000);
+    });
+    const lb = await Promise.race([
+      loadWhaleLeaderboard(env, { timePeriod: "week", sortBy: "PNL", limit: 15, useCache: true }),
+      timeoutPromise
+    ]);
+    const whales = Array.isArray(lb?.whales) ? lb.whales : [];
+    for (const w of whales) {
+      const addr = String(w?.address || "").trim().toLowerCase();
+      if (!BASE_ADDRESS_RE.test(addr) || seen.has(addr)) continue;
+      seen.add(addr);
+      entries.push({
+        loc: `${base}/whale/${addr}`,
+        changefreq: "hourly",
+        priority: "0.8"
+      });
+    }
+  } catch {
+    /* gracefully fall back to the 4 static routes */
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+
+  const urlsXml = entries
+    .map(
+      (e) =>
+        `  <url>\n    <loc>${escXml(e.loc)}</loc>\n    <changefreq>${e.changefreq}</changefreq>\n    <priority>${e.priority}</priority>\n  </url>`
+    )
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>\n`;
+}
+
+/* ------------------------------------------------------------------ */
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -7156,6 +7719,82 @@ export async function fetch(request, env = {}, ctx = {}) {
       return new Response(PAGE_HTML, { status: 200, headers: TMA_HTML_HEADERS });
     }
 
+    if (path === "/copy-whales") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for the Copy Whales directory.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let lb;
+      try {
+        lb = await loadWhaleLeaderboard(env, { timePeriod: "week", sortBy: "PNL", limit: 15, useCache: true });
+      } catch (err) {
+        lb = { ok: true, whales: [], updatedAt: new Date().toISOString(), warning: err?.message || "Leaderboard temporarily unavailable." };
+      }
+      return new Response(renderCopyWhalesPage(lb, baseUrl), {
+        status: 200,
+        headers: { ...HTML_HEADERS, "cache-control": "public, max-age=120" }
+      });
+    }
+
+    if (path === "/uma-disputes") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for UMA disputes.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let watch;
+      try {
+        watch = await loadOracleWatch(env, { useCache: true });
+      } catch (err) {
+        watch = {
+          opportunities: [],
+          summary: { total: 0, disputedCount: 0, proposedCount: 0, totalVolumeUsd: 0, highTensionCount: 0 },
+          warning: err?.message || "UMA dispute upstream temporarily unavailable."
+        };
+      }
+      return new Response(renderUmaDisputesPage(watch, baseUrl), {
+        status: 200,
+        headers: { ...HTML_HEADERS, "cache-control": "public, max-age=60" }
+      });
+    }
+
+    if (path === "/whale" || path.startsWith("/whale/")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for whale profiles.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let rawSegment = path === "/whale" ? "" : path.slice("/whale/".length);
+      try {
+        rawSegment = decodeURIComponent(rawSegment);
+      } catch {
+        /* keep raw malformed percent-encoding for clean 400 rendering */
+      }
+      if (!BASE_ADDRESS_RE.test(rawSegment)) {
+        return new Response(renderWhaleInvalidPage(rawSegment, baseUrl), {
+          status: 400,
+          headers: { ...HTML_HEADERS, "cache-control": "no-store" }
+        });
+      }
+      const addr = rawSegment.toLowerCase();
+      let mirror;
+      try {
+        mirror = await loadWalletMirror(addr, env, { limit: 25, sortBy: "CURRENT_VALUE", includeRedeemable: false });
+      } catch (err) {
+        mirror = {
+          ok: true,
+          address: addr,
+          shortAddress: shortAddr(addr),
+          name: shortAddr(addr),
+          positions: [],
+          summary: { openPositions: 0, totalValueUsd: 0, totalCostUsd: 0, totalUnrealizedPnlUsd: 0 },
+          warning: err?.message || "Live positions upstream temporarily rate-limited; use Mirror on Sharp CLOB V2 to retry."
+        };
+      }
+      return new Response(renderWhaleProfilePage(addr, mirror, baseUrl), {
+        status: 200,
+        headers: { ...HTML_HEADERS, "cache-control": "public, max-age=60" }
+      });
+    }
+
     if (path === "/api" || path === "/api/") {
       return jsonResponse({
         ok: true,
@@ -7437,7 +8076,9 @@ export async function fetch(request, env = {}, ctx = {}) {
       return textResponse("e4c9a17b3f5248d0a6e18c4b9d20f73a", "text/plain");
     }
     if (path === "/sitemap.xml") {
-      return textResponse(SITEMAP_XML, "application/xml");
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      const xml = await buildDynamicSitemapXml(env, baseUrl);
+      return textResponse(xml, "application/xml");
     }
     if (path === "/server.json") {
       return jsonResponse(SERVER_JSON, 200, { "cache-control": "public, max-age=300" });

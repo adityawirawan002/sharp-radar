@@ -482,7 +482,7 @@ test("OracleWatch parses UMA JSON-string fields and computes deterministic metri
   assert.ok(malformed.disputeScore >= 0 && malformed.disputeScore <= 100);
 });
 
-test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.2 User-Agent", async () => {
+test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.3 User-Agent", async () => {
   const startedUrls = [];
   const seenHeaders = [];
   let release;
@@ -521,7 +521,7 @@ test("OracleWatch fetches both UMA endpoints in parallel with the Sharp/2.2 User
   assert.ok(watch.sources.disputed.ok);
   assert.ok(watch.sources.proposed.ok);
   for (const headers of seenHeaders) {
-    assert.equal(headers["user-agent"], "Sharp/2.2 (+https://sharp.monis.dpdns.org)");
+    assert.equal(headers["user-agent"], "Sharp/2.3 (+https://sharp.monis.dpdns.org)");
   }
   for (const url of startedUrls) {
     assert.match(url, /uma_resolution_status=(disputed|proposed)/);
@@ -880,7 +880,7 @@ test("/api/disputes free tier returns top 8 plus the full aggregate summary", as
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.ok, true);
-  assert.equal(body.version, "2.2.0");
+  assert.equal(body.version, "2.3.0");
   assert.equal(body.tier, "free");
   assert.equal(body.count, 8);
   assert.equal(body.opportunities.length, 8);
@@ -1627,7 +1627,7 @@ test("discovery and health routes respond", async () => {
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
-  assert.equal(healthBody.version, "2.2.0");
+  assert.equal(healthBody.version, "2.3.0");
   assert.equal(healthBody.signingSecret, true);
   assert.equal(healthBody.storage, "memory");
 
@@ -1658,7 +1658,7 @@ test("discovery and health routes respond", async () => {
   const server = await worker.fetch(request("/server.json"), ENV);
   const serverBody = await server.json();
   assert.equal(serverBody.name, "io.github.adityawirawan002/sharp");
-  assert.equal(serverBody.version, "2.2.0");
+  assert.equal(serverBody.version, "2.3.0");
   assert.ok(serverBody.description.length <= 100, `server.json description too long: ${serverBody.description.length}`);
 
   const page = await worker.fetch(request("/"), ENV);
@@ -3195,7 +3195,7 @@ test("GET /api/leaderboard/whales, /api/wallet/mirror, MCP sharp_top_whales & sh
     assert.equal(lbRes.status, 200);
     const lbBody = await lbRes.json();
     assert.equal(lbBody.ok, true);
-    assert.equal(lbBody.version, "2.2.0");
+    assert.equal(lbBody.version, "2.3.0");
     assert.equal(lbBody.count, 2);
     assert.equal(lbBody.whales[0].address, whaleAddr);
     assert.equal(lbBody.whales[0].name, "xtxpleasecallme");
@@ -3349,6 +3349,175 @@ test("GET /api/leaderboard/whales, /api/wallet/mirror, MCP sharp_top_whales & sh
   } finally {
     globalThis.fetch = origFetch;
     __resetLeaderboardCache();
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Programmatic SEO Pages & Dynamic Sitemap (v2.3.0)                  */
+/* ------------------------------------------------------------------ */
+
+test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invalid /whale, /, and dynamic /sitemap.xml", async () => {
+  const origFetch = globalThis.fetch;
+  __resetLeaderboardCache();
+  __resetOracleWatchCache();
+
+  const w1 = "0xad5353afe30c2da57709e2704ef3ccdcf67eef24";
+  const w2 = "0x1111111111111111111111111111111111111111";
+  const xssName = 'Whale <script>alert("xss")</script> & Sons';
+
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith("https://data-api.polymarket.com/v2/leaderboard")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { rank: 1, user_id: w1, user_name: xssName, pnl: 184520.5, volume: 1250000, verified: true },
+              { rank: 2, user_id: w2, user_name: "AlphaDesk", pnl: 92400.25, volume: 640000, verified: false }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.startsWith("https://data-api.polymarket.com/v2/positions")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                token_id: "123456789",
+                opposite_token_id: "987654321",
+                condition_id: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                title: 'Will ETH hit $5,000 by <Q4>?',
+                slug: "will-eth-hit-5000",
+                event_slug: "will-eth-hit-5000",
+                outcome: "Yes",
+                current_size: 4000,
+                avg_price: 0.42,
+                current_price: 0.61,
+                current_value: 2440,
+                entry_cost_usdc: 1680,
+                unrealized_pnl: 760,
+                percent_pnl: 45.24,
+                status: "OPEN",
+                redeemable: false,
+                end_date: "2026-12-31T00:00:00Z"
+              }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.includes("uma_resolution_status=disputed")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "uma-1",
+              slug: "fed-rate-cut-dispute",
+              question: 'Will the Fed cut rates in <March>?',
+              umaResolutionStatus: "disputed",
+              umaResolutionStatuses: '["proposed","disputed"]',
+              outcomes: '["Yes","No"]',
+              outcomePrices: '["0.52","0.48"]',
+              volumeNum: 420000,
+              liquidityNum: 85000
+            }
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.includes("uma_resolution_status=proposed")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    // 1) Home page includes SoftwareApplication JSON-LD and canonical
+    const homeRes = await worker.fetch(request("/"), ENV);
+    assert.equal(homeRes.status, 200);
+    const homeHtml = await homeRes.text();
+    assert.match(homeHtml, /<link rel="canonical" href="https:\/\/sharp\.monis\.dpdns\.org\/">/);
+    assert.match(homeHtml, /"@type":"SoftwareApplication"/);
+
+    // 2) GET /copy-whales — server-rendered Top 15 weekly whales, escaped HTML, JSON-LD, deep-links, CLI
+    const cwRes = await worker.fetch(request("/copy-whales"), ENV);
+    assert.equal(cwRes.status, 200);
+    assert.match(cwRes.headers.get("content-type") || "", /text\/html/);
+    assert.match(cwRes.headers.get("content-security-policy") || "", /cloudflareinsights\.com/);
+    const cwHtml = await cwRes.text();
+    assert.match(cwHtml, /<link rel="canonical" href="https:\/\/sharp\.monis\.dpdns\.org\/copy-whales">/);
+    assert.match(cwHtml, /"@type":"WebApplication"/);
+    assert.match(cwHtml, /npx @moni73\/sharp-poly-cli top-whales/);
+    assert.match(cwHtml, new RegExp(`/whale/${w1}`));
+    assert.match(cwHtml, new RegExp(`/\\?tab=copy&wallet=${w1}`));
+    assert.doesNotMatch(cwHtml, /<script>alert\("xss"\)<\/script>/);
+    assert.match(cwHtml, /Whale &lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt; &amp; Sons/);
+
+    // 3) GET /uma-disputes — server-rendered UMA disputes with risk score, Quick Trade link, CLI
+    const umaRes = await worker.fetch(request("/uma-disputes"), ENV);
+    assert.equal(umaRes.status, 200);
+    assert.match(umaRes.headers.get("content-type") || "", /text\/html/);
+    const umaHtml = await umaRes.text();
+    assert.match(umaHtml, /<link rel="canonical" href="https:\/\/sharp\.monis\.dpdns\.org\/uma-disputes">/);
+    assert.match(umaHtml, /"@type":"WebApplication"/);
+    assert.match(umaHtml, /npx @moni73\/sharp-poly-cli uma/);
+    assert.match(umaHtml, /Will the Fed cut rates in &lt;March&gt;\?/);
+    assert.match(umaHtml, /\/\?slug=fed-rate-cut-dispute/);
+    assert.match(umaHtml, /\/100/);
+
+    // 4) GET /whale/<valid> — ProfilePage JSON-LD, live open positions, PnL, Mirror CTA (supports mixed-case checksummed 0x...)
+    const w1Checksum = "0x" + w1.slice(2).toUpperCase();
+    const wRes = await worker.fetch(request(`/whale/${w1Checksum}`), ENV);
+    assert.equal(wRes.status, 200);
+    assert.match(wRes.headers.get("content-type") || "", /text\/html/);
+    const wHtml = await wRes.text();
+    assert.match(wHtml, new RegExp(`<link rel="canonical" href="https://sharp\\.monis\\.dpdns\\.org/whale/${w1}">`));
+    assert.match(wHtml, /"@type":"ProfilePage"/);
+    assert.match(wHtml, /Will ETH hit \$5,000 by &lt;Q4&gt;\?/);
+    assert.match(wHtml, new RegExp(`/\\?tab=copy&wallet=${w1}`));
+    assert.match(wHtml, /Mirror Positions on Sharp CLOB V2/);
+    assert.match(wHtml, new RegExp(`npx @moni73/sharp-poly-cli mirror ${w1}`));
+
+    // 5) GET /whale/<invalid> — clean HTML 400 with escaped segment
+    const badRes = await worker.fetch(request("/whale/not-a-valid-address"), ENV);
+    assert.equal(badRes.status, 400);
+    assert.match(badRes.headers.get("content-type") || "", /text\/html/);
+    const badHtml = await badRes.text();
+    assert.match(badHtml, /Invalid Polymarket Wallet Address/);
+    assert.match(badHtml, /\/copy-whales/);
+
+    // 6) GET /sitemap.xml — dynamic valid XML with static + live whale URLs
+    const smRes = await worker.fetch(request("/sitemap.xml"), ENV);
+    assert.equal(smRes.status, 200);
+    assert.match(smRes.headers.get("content-type") || "", /application\/xml/);
+    const smXml = await smRes.text();
+    assert.match(smXml, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/copy-whales<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/uma-disputes<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/tma<\/loc>/);
+    assert.match(smXml, new RegExp(`<loc>https://sharp\\.monis\\.dpdns\\.org/whale/${w1}</loc>`));
+    assert.match(smXml, new RegExp(`<loc>https://sharp\\.monis\\.dpdns\\.org/whale/${w2}</loc>`));
+
+    // 7) GET /sitemap.xml fallback when upstream fails — still returns valid XML with 4 static routes
+    __resetLeaderboardCache();
+    globalThis.fetch = async () => {
+      throw new Error("upstream_down");
+    };
+    const smFallbackRes = await worker.fetch(request("/sitemap.xml"), ENV);
+    assert.equal(smFallbackRes.status, 200);
+    const smFallbackXml = await smFallbackRes.text();
+    const locs = smFallbackXml.match(/<loc>[^<]+<\/loc>/g) || [];
+    assert.equal(locs.length, 4);
+    assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/copy-whales<\/loc>/);
+    assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/uma-disputes<\/loc>/);
+    assert.match(smFallbackXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/tma<\/loc>/);
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetLeaderboardCache();
+    __resetOracleWatchCache();
   }
 });
 
