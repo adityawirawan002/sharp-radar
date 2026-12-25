@@ -3365,6 +3365,7 @@ test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invali
   const origFetch = globalThis.fetch;
   __resetLeaderboardCache();
   __resetOracleWatchCache();
+  __resetPerpsCache();
 
   const w1 = "0xad5353afe30c2da57709e2704ef3ccdcf67eef24";
   const w2 = "0x1111111111111111111111111111111111111111";
@@ -3509,6 +3510,7 @@ test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invali
 
     // 7) GET /sitemap.xml fallback when upstream fails — still returns valid XML with 5 static routes
     __resetLeaderboardCache();
+    __resetPerpsCache();
     globalThis.fetch = async () => {
       throw new Error("upstream_down");
     };
@@ -3525,6 +3527,7 @@ test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invali
     globalThis.fetch = origFetch;
     __resetLeaderboardCache();
     __resetOracleWatchCache();
+    __resetPerpsCache();
   }
 });
 
@@ -3870,6 +3873,241 @@ test("Polymarket Perps: GET /api/perps, direct upstream fallback, GET /perps SSR
   } finally {
     globalThis.fetch = origFetch;
     __resetPerpsCache();
+  }
+});
+
+test("Programmatic Perps SEO: GET /perps/<symbol>, case-insensitive canonicalization, 404 handling, /perps links, and expanded /sitemap.xml", async () => {
+  const origFetch = globalThis.fetch;
+  __resetPerpsCache();
+  __resetLeaderboardCache();
+
+  const w1 = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const seoMarkets = [
+    {
+      instrumentId: 88,
+      symbol: "OPENAI-USD",
+      displaySymbol: "OPENAI-USD<script>alert(1)</script>",
+      baseAsset: "OPENAI",
+      category: "pre_ipo",
+      markPrice: 300.5,
+      indexPrice: 300.0,
+      lastPrice: 300.5,
+      openInterestBase: 5000,
+      oiUsd: 1502500,
+      longCount: 120,
+      shortCount: 45,
+      fundingRate1h: 0.000219,
+      fundingAprPct: 191.84,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 5
+    },
+    {
+      instrumentId: 89,
+      symbol: "DEEPSEEK-USD",
+      displaySymbol: "DEEPSEEK-USD",
+      baseAsset: "DEEPSEEK",
+      category: "pre_ipo",
+      markPrice: 48.25,
+      indexPrice: 48.1,
+      lastPrice: 48.25,
+      openInterestBase: 12000,
+      oiUsd: 579000,
+      longCount: 64,
+      shortCount: 32,
+      fundingRate1h: 0.00011,
+      fundingAprPct: 96.36,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 3
+    },
+    {
+      instrumentId: 90,
+      symbol: "ANDURIL-USD",
+      displaySymbol: "ANDURIL-USD",
+      baseAsset: "ANDURIL",
+      category: "pre_ipo",
+      markPrice: 62.0,
+      indexPrice: 62.0,
+      lastPrice: 62.0,
+      openInterestBase: 4000,
+      oiUsd: 248000,
+      longCount: 28,
+      shortCount: 14,
+      fundingRate1h: -0.00005,
+      fundingAprPct: -43.8,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 3
+    },
+    {
+      instrumentId: 99,
+      symbol: "H100-USD",
+      displaySymbol: "H100-USD",
+      baseAsset: "H100",
+      category: "commodity",
+      markPrice: 2.64,
+      indexPrice: 2.68,
+      lastPrice: 2.64,
+      openInterestBase: 19673,
+      oiUsd: 51938.81,
+      longCount: 30,
+      shortCount: 30,
+      fundingRate1h: -0.00096013,
+      fundingAprPct: -841.07,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 3
+    },
+    {
+      instrumentId: 101,
+      symbol: "B200-USD",
+      displaySymbol: "B200-USD",
+      baseAsset: "B200",
+      category: "commodity",
+      markPrice: 7.75,
+      indexPrice: 7.78,
+      lastPrice: 7.75,
+      openInterestBase: 4479,
+      oiUsd: 34715.62,
+      longCount: 20,
+      shortCount: 14,
+      fundingRate1h: -0.00020833,
+      fundingAprPct: -182.5,
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 3
+    }
+  ];
+  // Add 45 extra synthetic equity/crypto markets so total > 40 to verify sitemap top-40 cap + flagship guarantee
+  for (let i = 1; i <= 45; i += 1) {
+    seoMarkets.push({
+      instrumentId: 200 + i,
+      symbol: `ASSET${i}-USD`,
+      displaySymbol: `ASSET${i}-USD`,
+      baseAsset: `ASSET${i}`,
+      category: i % 2 === 0 ? "equity" : "crypto",
+      markPrice: 100 + i,
+      indexPrice: 100 + i,
+      lastPrice: 100 + i,
+      openInterestBase: 10 * i,
+      oiUsd: 1000 * i,
+      longCount: 10 + i,
+      shortCount: 5 + i,
+      fundingRate1h: 0.000001 * i,
+      fundingAprPct: Number((0.000001 * i * 24 * 365 * 100).toFixed(2)),
+      fundingInterval: "1h",
+      intervalHours: 1,
+      maxLeverage: 10
+    });
+  }
+
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.startsWith("https://funding.monis.dpdns.org/api/polymarket-perps")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          venue: "polymarket_perps",
+          fetchedAt: "2026-12-25T21:30:00.000Z",
+          totalMarkets: seoMarkets.length,
+          markets: seoMarkets
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (s.startsWith("https://data-api.polymarket.com/v2/leaderboard")) {
+      return new Response(
+        JSON.stringify({ data: [{ rank: 1, user_id: w1, user_name: "WhaleAlpha", pnl: 50000, volume: 400000, verified: true }] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    throw new Error(`unexpected fetch: ${s}`);
+  };
+
+  try {
+    // 1) GET /perps/OPENAI-USD — 200, canonical, SEO title, inline SVG favicon, WebPage+FAQPage JSON-LD, stats, related links, CTAs, XSS escaping
+    const res = await worker.fetch(request("/perps/OPENAI-USD"), ENV);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") || "", /text\/html/);
+    const html = await res.text();
+    assert.match(
+      html,
+      /<title>OPENAI-USD Polymarket Perp Funding Rate \(\+191\.84% APR\), Mark Price &amp; OI \| Sharp<\/title>/
+    );
+    assert.match(html, /<link rel="canonical" href="https:\/\/sharp\.monis\.dpdns\.org\/perps\/OPENAI-USD">/);
+    assert.match(html, /property="og:url" content="https:\/\/sharp\.monis\.dpdns\.org\/perps\/OPENAI-USD"/);
+    assert.match(html, /name="twitter:title"/);
+    assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,/);
+    assert.match(html, /"@type":"WebPage"/);
+    assert.match(html, /"@type":"FAQPage"/);
+    assert.match(html, /What is the live Polymarket funding rate for OPENAI-USD\?/);
+    assert.match(html, /How much open interest is on OPENAI-USD\?/);
+    assert.match(html, /How do I query OPENAI-USD via CLI or MCP\?/);
+    assert.match(html, /\$300\.500/);
+    assert.match(html, /\+0\.0219%/);
+    assert.match(html, /\+191\.84%/);
+    assert.match(html, /120L<\/span> \/ <span class="neg">45S/);
+    assert.match(html, /2\.67x L\/S/);
+    assert.match(html, /Pre-IPO/);
+    assert.match(html, /href="\/perps\/DEEPSEEK-USD"/);
+    assert.match(html, /href="\/perps\/ANDURIL-USD"/);
+    assert.match(html, /href="https:\/\/sharp\.monis\.dpdns\.org\/\?tab=perps"/);
+    assert.match(html, /href="https:\/\/sharp\.monis\.dpdns\.org\/copy-whales"/);
+    assert.match(html, /https:\/\/funding\.monis\.dpdns\.org\/polymarket-perps-funding/);
+    assert.match(html, /npx @moni73\/sharp-poly-cli perps --symbol OPENAI-USD/);
+    assert.match(html, /sharp_perps_funding/);
+    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/i);
+    assert.match(html, /OPENAI-USD&lt;script&gt;alert\(1\)&lt;\/script&gt;/i);
+
+    // 2) Case-insensitive GET /perps/openai-usd canonicalizes to /perps/OPENAI-USD
+    const lowerRes = await worker.fetch(request("/perps/openai-usd"), ENV);
+    assert.equal(lowerRes.status, 200);
+    const lowerHtml = await lowerRes.text();
+    assert.match(lowerHtml, /<link rel="canonical" href="https:\/\/sharp\.monis\.dpdns\.org\/perps\/OPENAI-USD">/);
+    assert.match(lowerHtml, /<h1>OPENAI-USD Polymarket Perp<\/h1>/);
+
+    // 3) Unknown GET /perps/NONEXISTENT-999 returns clean 404 HTML linking back to /perps
+    const nfRes = await worker.fetch(request("/perps/NONEXISTENT-999"), ENV);
+    assert.equal(nfRes.status, 404);
+    assert.match(nfRes.headers.get("content-type") || "", /text\/html/);
+    const nfHtml = await nfRes.text();
+    assert.match(nfHtml, /Perp Market Not Found/);
+    assert.match(nfHtml, /NONEXISTENT-999/);
+    assert.match(nfHtml, /href="\/perps"/);
+    assert.match(nfHtml, /noindex/);
+
+    // 4) Invalid symbol with XSS payload returns clean escaped 404 HTML
+    const xssRes = await worker.fetch(request("/perps/%3Cscript%3Ealert(1)%3C/script%3E"), ENV);
+    assert.equal(xssRes.status, 404);
+    const xssHtml = await xssRes.text();
+    assert.doesNotMatch(xssHtml, /<script>alert\(1\)<\/script>/i);
+    assert.match(xssHtml, /href="\/perps"/);
+
+    // 5) GET /perps directory links rows directly to /perps/<SYMBOL>
+    const dirRes = await worker.fetch(request("/perps"), ENV);
+    assert.equal(dirRes.status, 200);
+    const dirHtml = await dirRes.text();
+    assert.match(dirHtml, /href="\/perps\/OPENAI-USD"/);
+    assert.match(dirHtml, /href="\/perps\/H100-USD"/);
+    assert.match(dirHtml, /href="\/perps\/B200-USD"/);
+
+    // 6) GET /sitemap.xml includes top 40 /perps/<SYMBOL> URLs including Pre-IPO & GPU flagships
+    const smRes = await worker.fetch(request("/sitemap.xml"), ENV);
+    assert.equal(smRes.status, 200);
+    const smXml = await smRes.text();
+    const perpLocs = smXml.match(/<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps\/[^<]+<\/loc>/g) || [];
+    assert.equal(perpLocs.length, 40, `expected 40 perp URLs in sitemap, got ${perpLocs.length}`);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps\/OPENAI-USD<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps\/DEEPSEEK-USD<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps\/ANDURIL-USD<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps\/H100-USD<\/loc>/);
+    assert.match(smXml, /<loc>https:\/\/sharp\.monis\.dpdns\.org\/perps\/B200-USD<\/loc>/);
+    assert.match(smXml, new RegExp(`<loc>https://sharp\\.monis\\.dpdns\\.org/whale/${w1}</loc>`));
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetPerpsCache();
+    __resetLeaderboardCache();
   }
 });
 

@@ -6638,6 +6638,28 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 <rect width="64" height="64" rx="14" fill="#c8ff4d"/>
 <path d="M40 20c-3-3-7-4-11-3-5 1-8 4-8 8 0 5 4 7 10 8 5 1 7 2 7 4 0 2-2 4-6 4-4 0-7-2-9-5l-5 4c3 5 8 7 14 7 7 0 12-4 12-10 0-5-4-8-11-9-4-1-6-2-6-4 0-2 2-3 5-3 3 0 5 1 7 4z" fill="#08090a"/>
 </svg>`;
+const FAVICON_DATA_URI = `data:image/svg+xml,${encodeURIComponent(FAVICON_SVG.replace(/\s+/g, " ").trim())}`;
+const PERP_SYMBOL_RE = /^[A-Za-z0-9._-]{2,32}$/;
+const PERP_FLAGSHIP_SYMBOLS = new Set([
+  "OPENAI-USD",
+  "DEEPSEEK-USD",
+  "ANDURIL-USD",
+  "SPACEX-USD",
+  "ANTHROPIC-USD",
+  "PERPLEXITY-USD",
+  "STRIPE-USD",
+  "DATABRICKS-USD",
+  "REVOLUT-USD",
+  "RAMP-USD",
+  "COGNITION-USD",
+  "H100-USD",
+  "H200-USD",
+  "B200-USD",
+  "B300-USD",
+  "NVDA-USD",
+  "BTC-USD",
+  "ETH-USD"
+]);
 
 /* ------------------------------------------------------------------ */
 /* Programmatic SEO Pages & Dynamic Sitemap (v2.3.0)                  */
@@ -6727,6 +6749,27 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .flags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .flag{font-family:var(--mono);font-size:10.5px;color:var(--muted);border:1px solid var(--line);padding:2px 6px;border-radius:4px}
 .addr-pill{display:inline-block;font-family:var(--mono);font-size:12.5px;color:var(--muted);background:var(--panel);border:1px solid var(--line);padding:6px 10px;border-radius:8px;word-break:break-all;margin-bottom:16px}
+.sym-link{color:var(--text);transition:color .15s ease}
+.sym-link:hover{color:var(--acid);text-decoration:underline}
+.breadcrumb{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:12px;color:var(--muted);margin:0 0 14px;flex-wrap:wrap}
+.breadcrumb a:hover{color:var(--acid)}
+.title-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+.title-row h1{margin:0}
+.kpi small{display:block;font-family:var(--mono);font-size:11px;color:var(--dim);margin-top:4px}
+.related-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin:0 0 28px}
+.rel-card{display:block;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;transition:border-color .15s ease,transform .12s ease}
+.rel-card:hover{border-color:var(--acid);transform:translateY(-1px)}
+.rel-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-family:var(--mono);font-size:13px}
+.rel-meta{display:flex;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.snippet-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin:0 0 28px}
+.snippet{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+.snippet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.snippet-head span{font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:var(--muted)}
+.snippet pre{margin:0;padding:10px 12px;background:var(--panel2);border:1px solid var(--soft);border-radius:8px;overflow-x:auto;font-family:var(--mono);font-size:12px;color:#d8f89a;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.faq-list{display:grid;gap:12px;margin:0 0 28px}
+.faq-item{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.faq-item h3{margin:0 0 6px;font-size:15px;color:var(--text)}
+.faq-item p{margin:0;font-size:13.5px;color:var(--muted)}
 .foot{margin-top:44px;padding-top:20px;border-top:1px solid var(--soft);display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
 .foot a:hover{color:var(--acid)}
 `;
@@ -6739,7 +6782,8 @@ function renderSeoShell({
   jsonLd,
   activeNav = "",
   bodyHtml,
-  baseUrl = BASE_URL
+  baseUrl = BASE_URL,
+  noindex = false
 }) {
   const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
   return `<!doctype html>
@@ -6750,7 +6794,7 @@ function renderSeoShell({
   <title>${escHtml(title)}</title>
   <meta name="description" content="${escHtml(description)}">
   <meta name="theme-color" content="#08090a">
-  <link rel="canonical" href="${escHtml(canonical)}">
+${noindex ? '  <meta name="robots" content="noindex, follow">\n' : ""}  <link rel="canonical" href="${escHtml(canonical)}">
   <meta property="og:title" content="${escHtml(title)}">
   <meta property="og:description" content="${escHtml(description)}">
   <meta property="og:type" content="${escHtml(ogType)}">
@@ -6759,7 +6803,7 @@ function renderSeoShell({
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="${escHtml(title)}">
   <meta name="twitter:description" content="${escHtml(description)}">
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}">
   <script type="application/ld+json">${safeJsonLd(jsonLd)}</script>
   <style>${SEO_PAGE_CSS}</style>
 </head>
@@ -7183,11 +7227,13 @@ function renderPerpsRowsHtml(markets) {
       const apr = Number(m.fundingAprPct || 0);
       const rate1hPct = Number(m.fundingRate1h || 0) * 100;
       const aprClass = apr > 0 ? "pos" : apr < 0 ? "neg" : "";
+      const rawSym = String(m.symbol || m.displaySymbol || "").trim().toUpperCase();
+      const perpHref = PERP_SYMBOL_RE.test(rawSym) ? `/perps/${encodeURIComponent(rawSym)}` : "/perps";
       const sym = escHtml(m.displaySymbol || m.symbol || "PERP");
       const catLabel = escHtml(perpsCategoryLabel(m.category));
       const lev = Number(m.maxLeverage || 0) > 0 ? ` · ${Number(m.maxLeverage)}x` : "";
       return `<tr>
-        <td class="mono"><strong>${sym}</strong><div class="muted" style="font-size:11px">${escHtml(m.baseAsset || "")}${escHtml(lev)}</div></td>
+        <td class="mono"><a class="sym-link" href="${escHtml(perpHref)}"><strong>${sym}</strong></a><div class="muted" style="font-size:11px">${escHtml(m.baseAsset || "")}${escHtml(lev)}</div></td>
         <td><span class="badge outcome">${catLabel}</span></td>
         <td class="mono">${escHtml(formatPerpPrice(m.markPrice))}</td>
         <td class="mono">${escHtml(formatUsd(Math.max(0, Number(m.oiUsd || 0))))}</td>
@@ -7305,6 +7351,314 @@ function renderPerpsPage(perpsData, baseUrl = BASE_URL) {
   });
 }
 
+function formatLsRatio(longCount, shortCount) {
+  const l = Math.max(0, Number(longCount || 0));
+  const s = Math.max(0, Number(shortCount || 0));
+  const total = l + s;
+  if (total === 0) return "No active traders";
+  if (s === 0) return `${l}:0 (100% Long)`;
+  const ratio = (l / s).toFixed(2);
+  const longPct = Math.round((l / total) * 100);
+  return `${ratio}x L/S · ${longPct}% Long`;
+}
+
+function selectSitemapPerps(markets, limit = 40) {
+  const list = Array.isArray(markets) ? markets : [];
+  const bySym = new Map();
+  for (const m of list) {
+    const sym = String(m?.symbol || "").trim().toUpperCase();
+    if (!PERP_SYMBOL_RE.test(sym) || bySym.has(sym)) continue;
+    bySym.set(sym, { ...m, symbol: sym });
+  }
+  const unique = [...bySym.values()];
+  if (unique.length <= limit) {
+    return unique.sort((a, b) => Number(b.oiUsd || 0) - Number(a.oiUsd || 0));
+  }
+
+  const selected = [];
+  const picked = new Set();
+  const add = (m) => {
+    if (!m || picked.has(m.symbol) || selected.length >= limit) return;
+    picked.add(m.symbol);
+    selected.push(m);
+  };
+
+  const flagships = unique
+    .filter((m) => {
+      const cat = String(m.category || "").toLowerCase();
+      return cat === "pre_ipo" || cat === "commodity" || PERP_FLAGSHIP_SYMBOLS.has(m.symbol);
+    })
+    .sort(
+      (a, b) =>
+        Number(b.oiUsd || 0) - Number(a.oiUsd || 0) ||
+        Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0))
+    );
+  for (const m of flagships) add(m);
+
+  const byOi = [...unique].sort(
+    (a, b) =>
+      Number(b.oiUsd || 0) - Number(a.oiUsd || 0) ||
+      Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0))
+  );
+  const byApr = [...unique].sort(
+    (a, b) =>
+      Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0)) ||
+      Number(b.oiUsd || 0) - Number(a.oiUsd || 0)
+  );
+
+  let i = 0;
+  let j = 0;
+  while (selected.length < limit && (i < byOi.length || j < byApr.length)) {
+    while (i < byOi.length && picked.has(byOi[i].symbol)) i += 1;
+    if (i < byOi.length) {
+      add(byOi[i]);
+      i += 1;
+    }
+    while (j < byApr.length && picked.has(byApr[j].symbol)) j += 1;
+    if (j < byApr.length) {
+      add(byApr[j]);
+      j += 1;
+    }
+  }
+
+  return selected;
+}
+
+function renderPerpNotFoundPage(rawSegment, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const canonical = `${base}/perps`;
+  const cleanSeg = String(rawSegment || "(empty)").slice(0, 64);
+  const title = "Polymarket Perp Market Not Found | Sharp";
+  const description =
+    "Requested Polymarket perpetual symbol was not found. Browse all 89 live Polymarket Perps funding rates, mark prices, and Open Interest on Sharp Radar.";
+  const bodyHtml = `
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="/">Sharp Radar</a><span>/</span><a href="/perps">Perps (89)</a><span>/</span><span>Not Found</span>
+    </nav>
+    <span class="eyebrow">404 · Perpetual Market Not Found</span>
+    <h1>Perp Market Not Found</h1>
+    <p class="lede">We could not find an active Polymarket perpetual matching <code>${escHtml(cleanSeg)}</code>. Symbols must be 2–32 alphanumeric characters (e.g. <code>OPENAI-USD</code>, <code>H100-USD</code>, <code>DEEPSEEK-USD</code>, <code>BTC-USD</code>).</p>
+    <div class="cta-row">
+      <a class="btn primary" href="/perps">← Browse All 89 Polymarket Perps</a>
+      <a class="btn" href="${escHtml(base)}/?tab=perps">🔥 Open Interactive Perps Terminal</a>
+      <a class="btn" href="${escHtml(base)}/copy-whales">🐋 Copy Top Polymarket Whales</a>
+    </div>`;
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "website",
+    noindex: true,
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      name: title,
+      url: canonical,
+      description
+    },
+    activeNav: "perps",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
+function renderPerpDetailPage(market, perpsData, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const sym = String(market?.symbol || "").trim().toUpperCase();
+  const displaySym = String(market?.displaySymbol || sym).trim();
+  const baseAsset = String(market?.baseAsset || sym.replace(/-USD$/, "")).trim();
+  const cat = String(market?.category || "other").trim().toLowerCase();
+  const catLabel = perpsCategoryLabel(cat);
+  const markPrice = Number(market?.markPrice || 0);
+  const indexPrice = Number(market?.indexPrice || markPrice);
+  const markPriceFmt = formatPerpPrice(markPrice);
+  const indexPriceFmt = formatPerpPrice(indexPrice);
+  const apr = Number(market?.fundingAprPct || 0);
+  const aprFmt = formatSignedPct(apr, 2);
+  const rate1hPct = Number(market?.fundingRate1h || 0) * 100;
+  const rate1hFmt = formatSignedPct(rate1hPct, 4);
+  const aprClass = apr > 0 ? "pos" : apr < 0 ? "neg" : "";
+  const oiUsd = Math.max(0, Number(market?.oiUsd || 0));
+  const oiUsdFmt = formatUsd(oiUsd);
+  const oiBase = Number(market?.openInterestBase || 0);
+  const longCount = Math.max(0, Number(market?.longCount || 0));
+  const shortCount = Math.max(0, Number(market?.shortCount || 0));
+  const lsRatioText = formatLsRatio(longCount, shortCount);
+  const maxLeverage = Number(market?.maxLeverage || 0);
+  const totalMarketsRaw = Number(perpsData?.totalMarkets || perpsData?.markets?.length || 89);
+  const terminalCount = totalMarketsRaw >= 50 ? totalMarketsRaw : 89;
+
+  const canonical = `${base}/perps/${encodeURIComponent(sym)}`;
+  const title = `${sym} Polymarket Perp Funding Rate (${aprFmt} APR), Mark Price & OI | Sharp`;
+  const description = `Live ${sym} (${catLabel}) Polymarket perpetual funding rate: ${rate1hFmt}/hr (${aprFmt} APR), mark price ${markPriceFmt}, ${oiUsdFmt} open interest, and ${longCount}L / ${shortCount}S traders. Query via CLI or MCP.`;
+
+  const cliCmd = `npx @moni73/sharp-poly-cli perps --symbol ${sym}`;
+  const mcpCmd = `curl -sS -X POST ${base}/mcp -H "content-type: application/json" -d '${JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "sharp_perps_funding", arguments: { symbol: sym } }
+  })}'`;
+
+  const allMarkets = Array.isArray(perpsData?.markets) ? perpsData.markets : [];
+  const related = allMarkets
+    .filter((m) => {
+      const rSym = String(m?.symbol || "").trim().toUpperCase();
+      return (
+        rSym &&
+        rSym !== sym &&
+        PERP_SYMBOL_RE.test(rSym) &&
+        String(m?.category || "other").trim().toLowerCase() === cat
+      );
+    })
+    .sort(
+      (a, b) =>
+        Number(b.oiUsd || 0) - Number(a.oiUsd || 0) ||
+        Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0))
+    )
+    .slice(0, 6);
+
+  const relatedHtml = related.length
+    ? related
+        .map((r) => {
+          const rSym = String(r.symbol || "").trim().toUpperCase();
+          const rDisplay = String(r.displaySymbol || rSym).trim();
+          const rApr = Number(r.fundingAprPct || 0);
+          const rAprClass = rApr > 0 ? "pos" : rApr < 0 ? "neg" : "";
+          return `<a class="rel-card" href="/perps/${escHtml(encodeURIComponent(rSym))}">
+            <div class="rel-top"><strong>${escHtml(rDisplay)}</strong><span class="${rAprClass}">${escHtml(formatSignedPct(rApr, 1))}</span></div>
+            <div class="rel-meta"><span>${escHtml(formatPerpPrice(r.markPrice))}</span><span>OI ${escHtml(formatUsd(Math.max(0, Number(r.oiUsd || 0))))}</span></div>
+          </a>`;
+        })
+        .join("\n")
+    : `<div class="muted" style="font-size:13.5px">Explore all <a class="sym-link" href="/perps">Polymarket Perps markets</a>.</div>`;
+
+  const displaySub =
+    displaySym && displaySym.toUpperCase() !== sym
+      ? `<div class="addr-pill">Display ticker: ${escHtml(displaySym)} · Base: ${escHtml(baseAsset)}${maxLeverage > 0 ? ` · Up to ${maxLeverage}x` : ""}</div>`
+      : `<div class="addr-pill">Base Asset: ${escHtml(baseAsset)} · Settlement: 1h Funding${maxLeverage > 0 ? ` · Max Leverage: ${maxLeverage}x` : ""}</div>`;
+
+  const warningBanner = perpsData?.warning
+    ? `<div class="notice">${escHtml(perpsData.warning)}</div>`
+    : "";
+
+  const faqs = [
+    {
+      q: `What is the live Polymarket funding rate for ${sym}?`,
+      a: `The live Polymarket 1-hour funding rate for ${sym} is ${rate1hFmt}, which annualizes to ${aprFmt} APR at a current mark price of ${markPriceFmt}.`
+    },
+    {
+      q: `How much open interest is on ${sym}?`,
+      a: `${sym} currently holds ${oiUsdFmt} in open interest across ${longCount} long and ${shortCount} short active traders (${lsRatioText}) in the ${catLabel} category.`
+    },
+    {
+      q: `How do I query ${sym} via CLI or MCP?`,
+      a: `Run "${cliCmd}" in any terminal, or call the "sharp_perps_funding" MCP tool at ${base}/mcp with {"symbol":"${sym}"}.`
+    }
+  ];
+
+  const faqHtml = faqs
+    .map(
+      (item) => `<article class="faq-item">
+        <h3>${escHtml(item.q)}</h3>
+        <p>${escHtml(item.a)}</p>
+      </article>`
+    )
+    .join("\n");
+
+  const bodyHtml = `
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="/">Sharp Radar</a><span>/</span><a href="/perps">Perps (89)</a><span>/</span><span>${escHtml(sym)}</span>
+    </nav>
+    <span class="eyebrow">Polymarket Perpetual · ${escHtml(catLabel)}</span>
+    <div class="title-row">
+      <h1>${escHtml(sym)} Polymarket Perp</h1>
+      <span class="badge outcome">${escHtml(catLabel)}</span>
+    </div>
+    ${displaySub}
+    <p class="lede">Live Polymarket perpetual funding rate, mark price, Open Interest (USD), and Long/Short trader positioning for <strong>${escHtml(sym)}</strong>. Updated continuously from public Polymarket Perpetuals telemetry with zero-custody CLI &amp; MCP access.</p>
+    <div class="cta-row">
+      <a class="btn primary" href="${escHtml(base)}/?tab=perps">🔥 Open All ${terminalCount} Perps Terminal</a>
+      <a class="btn" href="${escHtml(base)}/copy-whales">🐋 Copy Top Polymarket Whales (CLOB V2)</a>
+      <a class="btn" href="${escHtml(FUNDING_PERPS_PAGE_URL)}" target="_blank" rel="noopener">⚡ Compare Cross-Venue Funding</a>
+      <a class="btn" href="/perps">← All Perps Directory</a>
+    </div>
+    ${warningBanner}
+    <section class="kpis" aria-label="${escHtml(sym)} live market stats">
+      <div class="kpi"><b>${escHtml(markPriceFmt)}</b><span>Mark Price</span><small>Index ${escHtml(indexPriceFmt)}</small></div>
+      <div class="kpi"><b class="${aprClass}">${escHtml(rate1hFmt)}</b><span>1h Funding Rate</span><small>Settled hourly</small></div>
+      <div class="kpi"><b class="${aprClass}">${escHtml(aprFmt)}</b><span>Annualized APR</span><small>${apr > 0 ? "Longs pay shorts" : apr < 0 ? "Shorts pay longs" : "Neutral funding"}</small></div>
+      <div class="kpi"><b>${escHtml(oiUsdFmt)}</b><span>Open Interest (USD)</span><small>${oiBase > 0 ? `${escHtml(oiBase.toLocaleString("en-US", { maximumFractionDigits: 2 }))} ${escHtml(baseAsset)}` : "Live OI"}</small></div>
+      <div class="kpi"><b><span class="pos">${longCount}L</span> / <span class="neg">${shortCount}S</span></b><span>L/S Traders &amp; Ratio</span><small>${escHtml(lsRatioText)}</small></div>
+      <div class="kpi"><b><span class="badge outcome">${escHtml(catLabel)}</span></b><span>Category</span><small>${maxLeverage > 0 ? `Max ${maxLeverage}x leverage` : "Polymarket Perps"}</small></div>
+    </section>
+    <h2 style="margin:24px 0 12px;font-size:20px">Query ${escHtml(sym)} via CLI &amp; MCP</h2>
+    <section class="snippet-grid" aria-label="CLI and MCP snippets">
+      <div class="snippet">
+        <div class="snippet-head">
+          <span>Terminal / Agent CLI</span>
+          <button type="button" class="btn sm copy-btn" data-copy="${escHtml(cliCmd)}">Copy CLI</button>
+        </div>
+        <pre><code>${escHtml(cliCmd)}</code></pre>
+      </div>
+      <div class="snippet">
+        <div class="snippet-head">
+          <span>MCP Tool · sharp_perps_funding</span>
+          <button type="button" class="btn sm copy-btn" data-copy="${escHtml(mcpCmd)}">Copy MCP</button>
+        </div>
+        <pre><code>${escHtml(mcpCmd)}</code></pre>
+      </div>
+    </section>
+    <h2 style="margin:24px 0 12px;font-size:20px">Related ${escHtml(catLabel)} Polymarket Perps</h2>
+    <section class="related-grid" aria-label="Related ${escHtml(catLabel)} perpetual markets">
+      ${relatedHtml}
+    </section>
+    <h2 style="margin:24px 0 12px;font-size:20px">${escHtml(sym)} Frequently Asked Questions</h2>
+    <section class="faq-list" aria-label="${escHtml(sym)} FAQ">
+      ${faqHtml}
+    </section>
+    <script>document.querySelectorAll('.copy-btn').forEach(function(b){b.addEventListener('click',function(){var t=b.getAttribute('data-copy')||'';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){var o=b.textContent;b.textContent='Copied';setTimeout(function(){b.textContent=o;},1200);}).catch(function(){});}});});</script>`;
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        name: title,
+        url: canonical,
+        description,
+        isPartOf: {
+          "@type": "WebSite",
+          name: "Sharp Radar",
+          url: base
+        }
+      },
+      {
+        "@type": "FAQPage",
+        mainEntity: faqs.map((item) => ({
+          "@type": "Question",
+          name: item.q,
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: item.a
+          }
+        }))
+      }
+    ]
+  };
+
+  return renderSeoShell({
+    title,
+    description,
+    canonical,
+    ogType: "website",
+    jsonLd,
+    activeNav: "perps",
+    bodyHtml,
+    baseUrl: base
+  });
+}
+
 async function buildDynamicSitemapXml(env = {}, baseUrl = BASE_URL) {
   const base = String(env.PUBLIC_BASE_URL || baseUrl || BASE_URL).replace(/\/+$/, "");
   const entries = [
@@ -7315,15 +7669,25 @@ async function buildDynamicSitemapXml(env = {}, baseUrl = BASE_URL) {
     { loc: `${base}/tma`, changefreq: "daily", priority: "0.7" }
   ];
   const seen = new Set();
-  let timerId = null;
-  try {
-    const timeoutPromise = new Promise((_, reject) => {
-      timerId = setTimeout(() => reject(new Error("sitemap_leaderboard_timeout")), 3000);
-    });
-    const lb = await Promise.race([
-      loadWhaleLeaderboard(env, { timePeriod: "week", sortBy: "PNL", limit: 15, useCache: true }),
-      timeoutPromise
-    ]);
+  let lbTimerId = null;
+  let perpsTimerId = null;
+  const lbTask = Promise.race([
+    loadWhaleLeaderboard(env, { timePeriod: "week", sortBy: "PNL", limit: 15, useCache: true }),
+    new Promise((_, reject) => {
+      lbTimerId = setTimeout(() => reject(new Error("sitemap_leaderboard_timeout")), 3000);
+    })
+  ]);
+  const perpsTask = Promise.race([
+    loadPolymarketPerps(env, { useCache: true }),
+    new Promise((_, reject) => {
+      perpsTimerId = setTimeout(() => reject(new Error("sitemap_perps_timeout")), 3000);
+    })
+  ]);
+  const [lbSettled, perpsSettled] = await Promise.allSettled([lbTask, perpsTask]);
+  if (lbTimerId !== null) clearTimeout(lbTimerId);
+  if (perpsTimerId !== null) clearTimeout(perpsTimerId);
+  if (lbSettled.status === "fulfilled") {
+    const lb = lbSettled.value;
     const whales = Array.isArray(lb?.whales) ? lb.whales : [];
     for (const w of whales) {
       const addr = String(w?.address || "").trim().toLowerCase();
@@ -7335,10 +7699,21 @@ async function buildDynamicSitemapXml(env = {}, baseUrl = BASE_URL) {
         priority: "0.8"
       });
     }
-  } catch {
-    /* gracefully fall back to the 4 static routes */
-  } finally {
-    if (timerId !== null) clearTimeout(timerId);
+  }
+  if (perpsSettled.status === "fulfilled") {
+    const perps = perpsSettled.value;
+    const topPerps = selectSitemapPerps(perps?.markets || [], 40);
+    for (const m of topPerps) {
+      const sym = String(m?.symbol || "").trim().toUpperCase();
+      const locKey = `perp:${sym}`;
+      if (!PERP_SYMBOL_RE.test(sym) || seen.has(locKey)) continue;
+      seen.add(locKey);
+      entries.push({
+        loc: `${base}/perps/${encodeURIComponent(sym)}`,
+        changefreq: "hourly",
+        priority: "0.8"
+      });
+    }
   }
 
   const urlsXml = entries
@@ -8613,6 +8988,46 @@ export async function fetch(request, env = {}, ctx = {}) {
       });
     }
 
+    if (path.startsWith("/perps/")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET for Polymarket Perps.");
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      let rawSegment = path.slice("/perps/".length);
+      try {
+        rawSegment = decodeURIComponent(rawSegment);
+      } catch {
+        /* keep raw malformed percent-encoding for clean 404 rendering */
+      }
+      if (!PERP_SYMBOL_RE.test(rawSegment)) {
+        return new Response(renderPerpNotFoundPage(rawSegment, baseUrl), {
+          status: 404,
+          headers: { ...HTML_HEADERS, "cache-control": "no-store" }
+        });
+      }
+      const reqSym = rawSegment.trim().toUpperCase();
+      let perps;
+      try {
+        perps = await loadPolymarketPerps(env, { useCache: true });
+      } catch {
+        perps = { ok: true, markets: [], stats: computePerpsStats([]) };
+      }
+      const markets = Array.isArray(perps?.markets) ? perps.markets : [];
+      const market =
+        markets.find((m) => String(m?.symbol || "").trim().toUpperCase() === reqSym) ||
+        markets.find((m) => String(m?.displaySymbol || "").trim().toUpperCase() === reqSym);
+      if (!market) {
+        return new Response(renderPerpNotFoundPage(reqSym, baseUrl), {
+          status: 404,
+          headers: { ...HTML_HEADERS, "cache-control": "no-store" }
+        });
+      }
+      return new Response(renderPerpDetailPage(market, perps, baseUrl), {
+        status: 200,
+        headers: { ...HTML_HEADERS, "cache-control": "public, max-age=60" }
+      });
+    }
+
     if (path === "/whale" || path.startsWith("/whale/")) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return errorResponse(405, "method_not_allowed", "Use GET for whale profiles.");
@@ -8952,7 +9367,7 @@ export async function fetch(request, env = {}, ctx = {}) {
     if (path === "/server.json") {
       return jsonResponse(SERVER_JSON, 200, { "cache-control": "public, max-age=300" });
     }
-    if (path === "/favicon.svg") {
+    if (path === "/favicon.svg" || path === "/favicon.ico") {
       return new Response(FAVICON_SVG, {
         status: 200,
         headers: {
