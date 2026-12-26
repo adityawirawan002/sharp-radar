@@ -4544,3 +4544,50 @@ test("live Polymarket smoke: real public data computes signals", { timeout: 1200
     `LIVE_SMOKE trades=${snapshot.stats.tradesScanned} markets=${snapshot.stats.marketsIndexed} signals=${snapshot.signals.length} top=${snapshot.signals[0].sharpScore} ${snapshot.signals[0].question.slice(0, 60)}`
   );
 });
+
+test("POST / JSON-RPC routes to MCP and HEAD /mcp returns 200 while non-JSON POST / and GET /mcp stay 405", async () => {
+  const initRes = await worker.fetch(
+    new Request("https://sharp.monis.dpdns.org/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })
+    }),
+    ENV
+  );
+  assert.equal(initRes.status, 200);
+  const initBody = await initRes.json();
+  assert.equal(initBody.jsonrpc, "2.0");
+  assert.equal(initBody.id, 1);
+  assert.ok(initBody.result?.protocolVersion);
+
+  const listRes = await worker.fetch(
+    new Request("https://sharp.monis.dpdns.org/", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })
+    }),
+    ENV
+  );
+  assert.equal(listRes.status, 200);
+  const listBody = await listRes.json();
+  assert.ok(Array.isArray(listBody.result?.tools) && listBody.result.tools.length > 0);
+
+  const nonJsonPost = await worker.fetch(
+    new Request("https://sharp.monis.dpdns.org/", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "a=1"
+    }),
+    ENV
+  );
+  assert.equal(nonJsonPost.status, 405);
+
+  const headMcp = await worker.fetch(new Request("https://sharp.monis.dpdns.org/mcp", { method: "HEAD" }), ENV);
+  assert.equal(headMcp.status, 200);
+  assert.equal(headMcp.headers.get("content-type"), "application/json; charset=utf-8");
+  assert.equal(headMcp.headers.get("access-control-allow-origin"), "*");
+  assert.equal(await headMcp.text(), "");
+
+  const getMcp = await worker.fetch(new Request("https://sharp.monis.dpdns.org/mcp", { method: "GET" }), ENV);
+  assert.equal(getMcp.status, 405);
+});
