@@ -4547,7 +4547,7 @@ test("live Polymarket smoke: real public data computes signals", { timeout: 1200
   );
 });
 
-test("POST / JSON-RPC routes to MCP and HEAD /mcp returns 200 while non-JSON POST / and GET /mcp stay 405", async () => {
+test("POST / JSON-RPC routes to MCP and HEAD/GET /mcp return 200 while non-JSON POST / and PUT /mcp stay 405", async () => {
   const initRes = await worker.fetch(
     new Request("https://sharp.monis.dpdns.org/", {
       method: "POST",
@@ -4591,7 +4591,56 @@ test("POST / JSON-RPC routes to MCP and HEAD /mcp returns 200 while non-JSON POS
   assert.equal(await headMcp.text(), "");
 
   const getMcp = await worker.fetch(new Request("https://sharp.monis.dpdns.org/mcp", { method: "GET" }), ENV);
-  assert.equal(getMcp.status, 405);
+  assert.equal(getMcp.status, 200);
+  assert.equal(getMcp.headers.get("content-type"), "application/json; charset=utf-8");
+  assert.equal(getMcp.headers.get("access-control-allow-origin"), "*");
+  const mcpMeta = await getMcp.json();
+  assert.equal(mcpMeta.ok, true);
+  assert.equal(mcpMeta.protocol, "mcp-jsonrpc-2.0");
+  assert.equal(mcpMeta.endpoint, "https://sharp.monis.dpdns.org/mcp");
+  assert.equal(mcpMeta.method, "POST");
+  assert.equal(mcpMeta.serverInfo.name, initBody.result.serverInfo.name);
+  assert.equal(mcpMeta.toolsCount, listBody.result.tools.length);
+  assert.ok(Array.isArray(mcpMeta.tools) && mcpMeta.tools.length === mcpMeta.toolsCount);
+
+  const putMcp = await worker.fetch(new Request("https://sharp.monis.dpdns.org/mcp", { method: "PUT" }), ENV);
+  assert.equal(putMcp.status, 405);
+});
+
+test("GET/HEAD /health alias and /.well-known/glama.json return 200 JSON with CORS", async () => {
+  const [apiHealthRes, healthRes, healthHead, healthPost] = await Promise.all([
+    worker.fetch(new Request("https://sharp.monis.dpdns.org/api/health"), ENV),
+    worker.fetch(new Request("https://sharp.monis.dpdns.org/health"), ENV),
+    worker.fetch(new Request("https://sharp.monis.dpdns.org/health", { method: "HEAD" }), ENV),
+    worker.fetch(new Request("https://sharp.monis.dpdns.org/health", { method: "POST" }), ENV)
+  ]);
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get("access-control-allow-origin"), "*");
+  const apiHealth = await apiHealthRes.json();
+  const health = await healthRes.json();
+  assert.equal(health.ok, true);
+  assert.equal(health.service, apiHealth.service);
+  assert.equal(health.version, apiHealth.version);
+  assert.deepEqual(health.builder, apiHealth.builder);
+  assert.equal(healthHead.status, 200);
+  assert.equal(healthHead.headers.get("access-control-allow-origin"), "*");
+  assert.equal(await healthHead.text(), "");
+  assert.equal(healthPost.status, 405);
+
+  const glamaGet = await worker.fetch(new Request("https://sharp.monis.dpdns.org/.well-known/glama.json"), ENV);
+  assert.equal(glamaGet.status, 200);
+  assert.equal(glamaGet.headers.get("access-control-allow-origin"), "*");
+  const glama = await glamaGet.json();
+  assert.equal(glama.$schema, "https://glama.ai/mcp/schemas/connector.json");
+  assert.deepEqual(glama.maintainers, ["adityawirawan002"]);
+
+  const glamaHead = await worker.fetch(new Request("https://sharp.monis.dpdns.org/.well-known/glama.json", { method: "HEAD" }), ENV);
+  assert.equal(glamaHead.status, 200);
+  assert.equal(glamaHead.headers.get("access-control-allow-origin"), "*");
+  assert.equal(await glamaHead.text(), "");
+
+  const glamaPost = await worker.fetch(new Request("https://sharp.monis.dpdns.org/.well-known/glama.json", { method: "POST" }), ENV);
+  assert.equal(glamaPost.status, 405);
 });
 
 test("Live RSS 2.0 (/feed.xml), JSON Feed 1.1 (/feed.json), XML escaping, fallback, and HTML alternate discovery links", async () => {
