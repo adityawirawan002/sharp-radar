@@ -153,6 +153,20 @@ const OG_SVG_HEADERS = {
   "access-control-allow-origin": "*"
 };
 
+const FEED_RSS_HEADERS = {
+  "content-type": "application/rss+xml; charset=utf-8",
+  "cache-control": "public, max-age=120, s-maxage=120",
+  "x-content-type-options": "nosniff",
+  ...CORS
+};
+
+const FEED_JSON_HEADERS = {
+  "content-type": "application/feed+json; charset=utf-8",
+  "cache-control": "public, max-age=120, s-maxage=120",
+  "x-content-type-options": "nosniff",
+  ...CORS
+};
+
 const POLY_CLOB_URL = "https://clob.polymarket.com";
 const POLY_ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
@@ -6694,7 +6708,8 @@ export function escHtml(value) {
 }
 
 function escXml(value) {
-  return escHtml(value);
+  const clean = String(value ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+  return escHtml(clean);
 }
 
 function safeJsonLd(obj) {
@@ -6816,6 +6831,8 @@ function renderSeoShell({
   <meta name="description" content="${escHtml(description)}">
   <meta name="theme-color" content="#08090a">
 ${noindex ? '  <meta name="robots" content="noindex, follow">\n' : ""}  <link rel="canonical" href="${escHtml(canonical)}">
+  <link rel="alternate" type="application/rss+xml" title="Sharp Polymarket Whales &amp; UMA Feed (RSS)" href="${escHtml(base)}/feed.xml">
+  <link rel="alternate" type="application/feed+json" title="Sharp Polymarket Whales &amp; UMA Feed (JSON)" href="${escHtml(base)}/feed.json">
   <meta property="og:title" content="${escHtml(title)}">
   <meta property="og:description" content="${escHtml(description)}">
   <meta property="og:type" content="${escHtml(ogType)}">
@@ -6853,6 +6870,8 @@ ${noindex ? '  <meta name="robots" content="noindex, follow">\n' : ""}  <link re
         <a href="/copy-whales">Top Whales</a>
         <a href="/uma-disputes">UMA Disputes</a>
         <a href="/perps">Perps (89)</a>
+        <a href="/feed.xml">RSS Feed</a>
+        <a href="/feed.json">JSON Feed</a>
         <a href="/sitemap.xml">Sitemap</a>
         <a href="https://route.monis.dpdns.org/" rel="noopener">AgentRoute Bridge</a>
       </span>
@@ -7987,6 +8006,245 @@ async function buildDynamicSitemapXml(env = {}, baseUrl = BASE_URL) {
     )
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>\n`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Live RSS 2.0 (/feed.xml) & JSON Feed 1.1 (/feed.json)              */
+/* ------------------------------------------------------------------ */
+
+function toSafeFeedDate(value, fallbackMs = Date.now()) {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    if (Number.isFinite(d.getTime())) return d;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) {
+      const ms = n < 1e12 ? n * 1000 : n;
+      const d = new Date(ms);
+      if (Number.isFinite(d.getTime())) return d;
+    }
+    const d = new Date(value);
+    if (Number.isFinite(d.getTime())) return d;
+  }
+  return new Date(fallbackMs);
+}
+
+function formatFeedPrice(price) {
+  const n = Number(price);
+  if (!Number.isFinite(n) || n <= 0) return "$0";
+  if (n >= 1000) return `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  if (n >= 1) return `$${n.toFixed(2)}`;
+  return `$${n.toFixed(4)}`;
+}
+
+export async function buildSharpFeedItems(env = {}, baseUrl = BASE_URL, { maxItems = 25 } = {}) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const nowMs = Date.now();
+  const [snapRes, umaRes, perpsRes] = await Promise.allSettled([
+    getSnapshot(env, { allowStale: true, persist: true }),
+    loadOracleWatch(env),
+    loadPolymarketPerps(env)
+  ]);
+
+  const signalItems = [];
+  if (snapRes.status === "fulfilled" && Array.isArray(snapRes.value?.signals)) {
+    const snap = snapRes.value;
+    for (const sig of snap.signals) {
+      if (!sig || typeof sig !== "object") continue;
+      const rawWallet =
+        (BASE_ADDRESS_RE.test(String(sig.wallet || "")) && String(sig.wallet).toLowerCase()) ||
+        (Array.isArray(sig.wallets) &&
+          BASE_ADDRESS_RE.test(String(sig.wallets[0]?.address || "")) &&
+          String(sig.wallets[0].address).toLowerCase()) ||
+        "";
+      const url = rawWallet ? `${base}/whale/${rawWallet}` : `${base}/?tab=whales`;
+      const kindLabel =
+        sig.kind === "cluster"
+          ? `CLUSTER ${Number(sig.walletCount || 0) || 1}W`
+          : "WHALE";
+      const side = String(sig.side || "BUY").toUpperCase();
+      const outcome = String(sig.outcome || "YES");
+      const priceCents = Math.round((Number(sig.price) || 0) * 100);
+      const notional = formatUsd(Number(sig.notionalUsd || 0));
+      const question = String(sig.question || "Polymarket Market").trim();
+      const flags = Array.isArray(sig.flags) ? sig.flags.map((f) => String(f)).filter(Boolean) : [];
+      const date = toSafeFeedDate(sig.lastTs || sig.firstTs || snap.fetchedAt, nowMs);
+      const id = `sharp:signal:${String(sig.id || `${sig.conditionId || "mkt"}:${sig.lastTs || nowMs}`)}`;
+      signalItems.push({
+        id,
+        url,
+        title: `[${kindLabel}] ${side} ${outcome} ${notional} @ ${priceCents}c — ${question}`,
+        content_text: `Sharp Score ${Number(sig.sharpScore || 0)}/100 | ${side} ${outcome} ${notional} at ${priceCents}c${
+          flags.length ? ` | Flags: ${flags.join(", ")}` : ""
+        }. Trade or mirror instantly via non-custodial CLOB V2 Quick Trade on Sharp (${url}).`,
+        date_published: date.toISOString(),
+        pubDate: date.toUTCString(),
+        category: sig.kind === "cluster" ? "Whale Cluster" : "Whale Trade",
+        tags: [
+          "polymarket",
+          "whales",
+          sig.kind === "cluster" ? "cluster" : "trade",
+          ...flags.slice(0, 3).map((f) => f.toLowerCase())
+        ]
+      });
+    }
+  }
+
+  const umaItems = [];
+  if (umaRes.status === "fulfilled" && Array.isArray(umaRes.value?.opportunities)) {
+    const uma = umaRes.value;
+    for (const d of uma.opportunities) {
+      if (!d || typeof d !== "object") continue;
+      const status = String(d.status || d.umaResolutionStatus || "disputed").toUpperCase();
+      const question = String(d.question || "Polymarket UMA Dispute").trim();
+      const yesCents = (Number(d.yesPrice || 0) * 100).toFixed(1);
+      const noCents = (Number(d.noPrice || 0) * 100).toFixed(1);
+      const spreadPct = Number(d.challengeSpreadPct || 0).toFixed(1);
+      const score = Number(d.disputeScore || 0);
+      const rounds = Number(d.disputeRounds || 0);
+      const date = toSafeFeedDate(d.updatedAt || uma.fetchedAt, nowMs);
+      const url = `${base}/uma-disputes`;
+      umaItems.push({
+        id: `sharp:uma:${String(d.id || d.slug || question.slice(0, 48))}`,
+        url,
+        title: `[UMA ${status}] ${question} (Dispute Score ${score})`,
+        content_text: `UMA Optimistic Oracle ${status} | YES ${yesCents}c / NO ${noCents}c | Challenge Spread ${spreadPct}% | Rounds ${rounds}. Hedge or trade outcome odds via non-custodial CLOB V2 Quick Trade on Sharp (${url}).`,
+        date_published: date.toISOString(),
+        pubDate: date.toUTCString(),
+        category: "UMA OracleWatch",
+        tags: ["polymarket", "uma-disputes", status.toLowerCase()]
+      });
+    }
+  }
+
+  const perpsItems = [];
+  if (perpsRes.status === "fulfilled" && Array.isArray(perpsRes.value?.markets)) {
+    const perps = perpsRes.value;
+    const sorted = [...perps.markets].sort(
+      (a, b) =>
+        Math.abs(Number(b?.fundingAprPct || 0)) - Math.abs(Number(a?.fundingAprPct || 0)) ||
+        Number(b?.oiUsd || 0) - Number(a?.oiUsd || 0)
+    );
+    for (const m of sorted) {
+      if (!m || !m.symbol) continue;
+      const sym = String(m.symbol).toUpperCase();
+      const apr = Number(m.fundingAprPct || 0);
+      const aprStr = `${apr >= 0 ? "+" : ""}${apr.toFixed(1)}%`;
+      const rate1h = `${Number(m.fundingRate1h || 0) >= 0 ? "+" : ""}${(Number(m.fundingRate1h || 0) * 100).toFixed(4)}%`;
+      const cat = String(m.category || "other").toLowerCase();
+      const url = `${base}/perps/${encodeURIComponent(sym)}`;
+      const date = toSafeFeedDate(m.timestamp || perps.fetchedAt, nowMs);
+      perpsItems.push({
+        id: `sharp:perps:${sym}`,
+        url,
+        title: `[PERPS ${sym}] ${aprStr} APR Funding | Mark ${formatFeedPrice(m.markPrice)} | OI ${formatUsd(m.oiUsd)}`,
+        content_text: `Polymarket Perps (${perpsCategoryLabel(cat)}) | 1h Funding ${rate1h} (${aprStr} APR) | Open Interest ${formatUsd(m.oiUsd)} | Longs ${Number(m.longCount || 0)} / Shorts ${Number(m.shortCount || 0)}. Inspect funding & execute via non-custodial CLOB V2 Quick Trade on Sharp (${url}).`,
+        date_published: date.toISOString(),
+        pubDate: date.toUTCString(),
+        category: "Polymarket Perps",
+        tags: ["polymarket", "perps", cat, sym.toLowerCase()]
+      });
+    }
+  }
+
+  const cap = Math.max(1, Math.min(25, Number(maxItems) || 25));
+  const selected = [];
+  const seenIds = new Set();
+  const pushBatch = (list, limit) => {
+    let added = 0;
+    for (const item of list) {
+      if (selected.length >= cap || added >= limit) break;
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      selected.push(item);
+      added += 1;
+    }
+  };
+
+  // Balanced mix first: up to 15 whale/cluster signals, 5 UMA disputes, 5 perps
+  pushBatch(signalItems, 15);
+  pushBatch(umaItems, 5);
+  pushBatch(perpsItems, 5);
+  // Top up any remaining slots up to 25
+  pushBatch(signalItems, cap);
+  pushBatch(umaItems, cap);
+  pushBatch(perpsItems, cap);
+
+  if (selected.length === 0) {
+    const fallbackDate = new Date(nowMs);
+    selected.push({
+      id: "sharp:status:live-feed",
+      url: `${base}/?tab=whales`,
+      title: "Sharp Live Polymarket Whale, UMA OracleWatch & Perps Feed",
+      content_text: `Real-time Polymarket whale trades, wallet convergence clusters, UMA Optimistic Oracle disputes, and 89 Polymarket Perps markets. Execute directly via non-custodial CLOB V2 Quick Trade on Sharp (${base}/?tab=whales).`,
+      date_published: fallbackDate.toISOString(),
+      pubDate: fallbackDate.toUTCString(),
+      category: "Sharp Status",
+      tags: ["polymarket", "whales", "uma", "perps"]
+    });
+  }
+
+  return {
+    items: selected,
+    buildDate: new Date(nowMs)
+  };
+}
+
+export function renderSharpRssXml(items, baseUrl = BASE_URL, buildDate = new Date()) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const list = Array.isArray(items) ? items : [];
+  const safeBuildDate = toSafeFeedDate(buildDate, Date.now()).toUTCString();
+  const itemXml = list
+    .map((item) => {
+      const cat = item.category ? `\n      <category>${escXml(item.category)}</category>` : "";
+      return `    <item>
+      <title>${escXml(item.title)}</title>
+      <link>${escXml(item.url)}</link>
+      <guid isPermaLink="false">${escXml(item.id)}</guid>
+      <pubDate>${escXml(item.pubDate || toSafeFeedDate(item.date_published, Date.now()).toUTCString())}</pubDate>${cat}
+      <description>${escXml(item.content_text)}</description>
+    </item>`;
+    })
+    .join("\n");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>${escXml("Sharp — Polymarket Whales, UMA Disputes & Perps Live Feed")}</title>
+    <link>${escXml(`${base}/`)}</link>
+    <description>${escXml("Real-time Polymarket whale trades, wallet convergence clusters, UMA Optimistic Oracle disputes, and Polymarket Perps funding with non-custodial CLOB V2 Quick Trade on Sharp.")}</description>
+    <language>en-us</language>
+    <lastBuildDate>${escXml(safeBuildDate)}</lastBuildDate>
+    <atom:link href="${escXml(`${base}/feed.xml`)}" rel="self" type="application/rss+xml"/>
+${itemXml}
+  </channel>
+</rss>
+`;
+}
+
+export function renderSharpJsonFeed(items, baseUrl = BASE_URL) {
+  const base = String(baseUrl || BASE_URL).replace(/\/+$/, "");
+  const list = Array.isArray(items) ? items : [];
+  return {
+    version: "https://jsonfeed.org/version/1.1",
+    title: "Sharp — Polymarket Whales, UMA Disputes & Perps Live Feed",
+    home_page_url: `${base}/`,
+    feed_url: `${base}/feed.json`,
+    description:
+      "Real-time Polymarket whale trades, wallet convergence clusters, UMA Optimistic Oracle disputes, and Polymarket Perps funding with non-custodial CLOB V2 Quick Trade on Sharp.",
+    language: "en-US",
+    items: list.map((item) => ({
+      id: String(item.id || ""),
+      url: String(item.url || `${base}/?tab=whales`),
+      title: String(item.title || ""),
+      content_text: String(item.content_text || ""),
+      date_published: String(item.date_published || new Date().toISOString()),
+      tags: Array.isArray(item.tags) ? item.tags.map((t) => String(t)) : []
+    }))
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -9704,6 +9962,34 @@ export async function fetch(request, env = {}, ctx = {}) {
       const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
       const xml = await buildDynamicSitemapXml(env, baseUrl);
       return textResponse(xml, "application/xml");
+    }
+    if (path === "/feed.xml") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET or HEAD for /feed.xml.");
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers: FEED_RSS_HEADERS });
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      const { items, buildDate } = await buildSharpFeedItems(env, baseUrl, { maxItems: 25 });
+      return new Response(renderSharpRssXml(items, baseUrl, buildDate), {
+        status: 200,
+        headers: FEED_RSS_HEADERS
+      });
+    }
+    if (path === "/feed.json") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return errorResponse(405, "method_not_allowed", "Use GET or HEAD for /feed.json.");
+      }
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers: FEED_JSON_HEADERS });
+      }
+      const baseUrl = String(env.PUBLIC_BASE_URL || BASE_URL).replace(/\/+$/, "");
+      const { items } = await buildSharpFeedItems(env, baseUrl, { maxItems: 25 });
+      return new Response(JSON.stringify(renderSharpJsonFeed(items, baseUrl), null, 2), {
+        status: 200,
+        headers: FEED_JSON_HEADERS
+      });
     }
     if (path === "/server.json") {
       return jsonResponse(SERVER_JSON, 200, { "cache-control": "public, max-age=300" });

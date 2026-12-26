@@ -23,7 +23,9 @@ import worker, {
   __resetMemoryStore,
   formatDiscordEmbed,
   formatTelegramHtml,
-  resetX402FeePayerCache
+  resetX402FeePayerCache,
+  renderSharpRssXml,
+  renderSharpJsonFeed
 } from "../dist/worker.mjs";
 
 const SECRET = "sharp-test-secret-0123456789abcdef";
@@ -4590,4 +4592,217 @@ test("POST / JSON-RPC routes to MCP and HEAD /mcp returns 200 while non-JSON POS
 
   const getMcp = await worker.fetch(new Request("https://sharp.monis.dpdns.org/mcp", { method: "GET" }), ENV);
   assert.equal(getMcp.status, 405);
+});
+
+test("Live RSS 2.0 (/feed.xml), JSON Feed 1.1 (/feed.json), XML escaping, fallback, and HTML alternate discovery links", async () => {
+  const whaleAddr = "0x1111111111111111111111111111111111111111";
+  const origFetch = globalThis.fetch;
+  __resetSnapshotCache();
+  __resetOracleWatchCache();
+  __resetPerpsCache();
+
+  try {
+    // 1) Mock live trades, markets, UMA dispute, and Polymarket Perps with XML-hostile chars
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("data-api.polymarket.com/v2/trades")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                proxy_wallet: whaleAddr,
+                condition_id: "0xcond_feed_1",
+                token_id: "tok_feed_1",
+                side: "BUY",
+                outcome: "Yes",
+                price: 0.62,
+                size: 40000,
+                timestamp: Math.floor(Date.now() / 1000) - 60,
+                transaction_hash: "0xtx_feed_1",
+                title: `Will A & B <script>alert("xss")</script> 'win' 2026?`,
+                slug: "will-a-b-win-2026"
+              }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.includes("uma_resolution_status=disputed")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "uma-feed-1",
+              slug: "uma-feed-dispute",
+              conditionId: "0xcond_uma_1",
+              question: `Disputed <tag> & "quote" 'apos' UMA market?`,
+              umaResolutionStatus: "disputed",
+              umaResolutionStatuses: JSON.stringify(["proposed", "disputed"]),
+              outcomePrices: JSON.stringify(["0.55", "0.45"]),
+              volume24hr: 120000,
+              liquidity: 80000,
+              updatedAt: new Date().toISOString()
+            }
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.includes("uma_resolution_status=proposed")) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (u.includes("gamma-api.polymarket.com/markets")) {
+        return new Response(
+          JSON.stringify([
+            {
+              conditionId: "0xcond_feed_1",
+              question: `Will A & B <script>alert("xss")</script> 'win' 2026?`,
+              slug: "will-a-b-win-2026",
+              liquidity: 250000,
+              endDate: new Date(Date.now() + 86400_000 * 3).toISOString()
+            }
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (u.includes("funding.monis.dpdns.org/api/polymarket-perps")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fetchedAt: new Date().toISOString(),
+            markets: [
+              {
+                instrumentId: 1,
+                symbol: "OPENAI-USD",
+                displaySymbol: "OPENAI-USD",
+                baseAsset: "OPENAI",
+                category: "pre_ipo",
+                markPrice: 410.5,
+                oiUsd: 1500000,
+                longCount: 150,
+                shortCount: 90,
+                fundingRate1h: 0.00012,
+                fundingAprPct: 105.12
+              }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    };
+
+    // GET /feed.xml
+    const rssRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.xml"), ENV);
+    assert.equal(rssRes.status, 200);
+    assert.equal(rssRes.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+    assert.equal(rssRes.headers.get("access-control-allow-origin"), "*");
+    assert.equal(rssRes.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+    const xml = await rssRes.text();
+    assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+    assert.ok(xml.includes('<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">'));
+    assert.ok(xml.includes('<atom:link href="https://sharp.monis.dpdns.org/feed.xml" rel="self" type="application/rss+xml"/>'));
+    assert.ok(xml.includes("<guid isPermaLink=\"false\">"));
+    assert.ok(xml.includes("<pubDate>"));
+    assert.ok(xml.includes("non-custodial CLOB V2 Quick Trade"));
+    assert.ok(xml.includes(`https://sharp.monis.dpdns.org/whale/${whaleAddr}`));
+    assert.ok(xml.includes("https://sharp.monis.dpdns.org/uma-disputes"));
+    assert.ok(xml.includes("https://sharp.monis.dpdns.org/perps/OPENAI-USD"));
+    // Strict XML escaping — zero raw unescaped tags or ampersands
+    assert.ok(!xml.includes("<script>"), "raw <script> leaked into RSS XML");
+    assert.ok(!xml.includes("<tag>"), "raw <tag> leaked into RSS XML");
+    assert.ok(xml.includes("&lt;script&gt;"));
+    assert.ok(xml.includes("A &amp; B"));
+    assert.ok(xml.includes("&quot;xss&quot;"));
+    assert.ok(xml.includes("&#39;win&#39;"));
+
+    // HEAD /feed.xml
+    const headRss = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.xml", { method: "HEAD" }), ENV);
+    assert.equal(headRss.status, 200);
+    assert.equal(headRss.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+    assert.equal(headRss.headers.get("access-control-allow-origin"), "*");
+    assert.equal(headRss.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+    assert.equal(await headRss.text(), "");
+
+    // POST /feed.xml -> 405
+    const postRss = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.xml", { method: "POST" }), ENV);
+    assert.equal(postRss.status, 405);
+
+    // GET /feed.json
+    const jsonRes = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.json"), ENV);
+    assert.equal(jsonRes.status, 200);
+    assert.equal(jsonRes.headers.get("content-type"), "application/feed+json; charset=utf-8");
+    assert.equal(jsonRes.headers.get("access-control-allow-origin"), "*");
+    assert.equal(jsonRes.headers.get("cache-control"), "public, max-age=120, s-maxage=120");
+    const feed = await jsonRes.json();
+    assert.equal(feed.version, "https://jsonfeed.org/version/1.1");
+    assert.equal(feed.home_page_url, "https://sharp.monis.dpdns.org/");
+    assert.equal(feed.feed_url, "https://sharp.monis.dpdns.org/feed.json");
+    assert.ok(Array.isArray(feed.items) && feed.items.length >= 3 && feed.items.length <= 25);
+    for (const item of feed.items) {
+      assert.ok(typeof item.id === "string" && item.id.length > 0);
+      assert.ok(item.url.startsWith("https://sharp.monis.dpdns.org/"));
+      assert.ok(typeof item.title === "string" && item.title.length > 0);
+      assert.ok(item.content_text.includes("non-custodial CLOB V2 Quick Trade"));
+      assert.ok(Number.isFinite(Date.parse(item.date_published)));
+      assert.ok(Array.isArray(item.tags) && item.tags.length > 0);
+    }
+
+    // HEAD /feed.json & POST /feed.json
+    const headJson = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.json", { method: "HEAD" }), ENV);
+    assert.equal(headJson.status, 200);
+    assert.equal(headJson.headers.get("content-type"), "application/feed+json; charset=utf-8");
+    assert.equal(headJson.headers.get("access-control-allow-origin"), "*");
+    assert.equal(await headJson.text(), "");
+
+    const postJson = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.json", { method: "POST" }), ENV);
+    assert.equal(postJson.status, 405);
+
+    // 2) HTML <link rel="alternate"> auto-discovery on / and SSR pages (preserving CSP)
+    for (const route of ["/", "/perps", "/uma-disputes", "/copy-whales"]) {
+      const pageRes = await worker.fetch(new Request(`https://sharp.monis.dpdns.org${route}`), ENV);
+      assert.equal(pageRes.status, 200, route);
+      assert.ok(pageRes.headers.get("content-security-policy")?.includes("default-src 'self'"), route);
+      const html = await pageRes.text();
+      assert.ok(
+        html.includes('<link rel="alternate" type="application/rss+xml" title="Sharp Polymarket Whales &amp; UMA Feed (RSS)" href="https://sharp.monis.dpdns.org/feed.xml">'),
+        `missing RSS alternate link on ${route}`
+      );
+      assert.ok(
+        html.includes('<link rel="alternate" type="application/feed+json" title="Sharp Polymarket Whales &amp; UMA Feed (JSON)" href="https://sharp.monis.dpdns.org/feed.json">'),
+        `missing JSON Feed alternate link on ${route}`
+      );
+    }
+
+    // 3) Graceful fallback when ALL upstreams fail (never 500!)
+    __resetSnapshotCache();
+    __resetOracleWatchCache();
+    __resetPerpsCache();
+    globalThis.fetch = async () => {
+      throw new Error("simulated total upstream outage");
+    };
+    const fallbackRss = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.xml"), ENV);
+    assert.equal(fallbackRss.status, 200);
+    const fallbackXml = await fallbackRss.text();
+    assert.ok(fallbackXml.includes("<item>"));
+    assert.ok(fallbackXml.includes("non-custodial CLOB V2 Quick Trade"));
+
+    const fallbackJson = await worker.fetch(new Request("https://sharp.monis.dpdns.org/feed.json"), ENV);
+    assert.equal(fallbackJson.status, 200);
+    const fbFeed = await fallbackJson.json();
+    assert.equal(fbFeed.version, "https://jsonfeed.org/version/1.1");
+    assert.equal(fbFeed.items.length, 1);
+
+    // 4) Direct control-char stripping check on renderSharpRssXml / renderSharpJsonFeed
+    const ctrlXml = renderSharpRssXml([
+      { id: "id:1", url: "https://sharp.monis.dpdns.org/?a=1&b=2", title: "Bad\u0000\u0007<Title>&'\"", content_text: "Desc", date_published: new Date().toISOString(), tags: ["test"] }
+    ]);
+    assert.ok(!ctrlXml.includes("\u0000") && !ctrlXml.includes("\u0007"));
+    assert.ok(ctrlXml.includes("Bad&lt;Title&gt;&amp;&#39;&quot;"));
+    const directFeed = renderSharpJsonFeed([]);
+    assert.equal(directFeed.version, "https://jsonfeed.org/version/1.1");
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetSnapshotCache();
+    __resetOracleWatchCache();
+    __resetPerpsCache();
+  }
 });
