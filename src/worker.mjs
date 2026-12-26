@@ -8457,10 +8457,45 @@ async function handleTradeContext(request, env, { fetchImpl = globalThis.fetch }
     );
   }
 
-  const bookUrl = `${POLY_CLOB_URL}/book?token_id=${encodeURIComponent(tokenId)}`;
-  const bookRes = await fetchImpl(bookUrl, {
+  let bookUrl = `${POLY_CLOB_URL}/book?token_id=${encodeURIComponent(tokenId)}`;
+  let bookRes = await fetchImpl(bookUrl, {
     headers: { "user-agent": USER_AGENT, accept: "application/json" }
   });
+  if (bookRes.status === 404 && (conditionId || slug)) {
+    const gUrl = new URL(GAMMA_URL);
+    if (conditionId) gUrl.searchParams.set("condition_ids", conditionId);
+    else gUrl.searchParams.set("slug", slug);
+    gUrl.searchParams.set("limit", "1");
+    const gRes = await fetchImpl(gUrl.toString(), {
+      headers: { "user-agent": USER_AGENT, accept: "application/json" }
+    }).catch(() => null);
+    if (gRes && gRes.ok) {
+      const rows = await gRes.json().catch(() => null);
+      if (Array.isArray(rows) && rows.length) {
+        market = market || rows[0];
+        const outcomes = parseList(rows[0].outcomes).map((v) => String(v || ""));
+        const clobIds = parseList(rows[0].clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean);
+        const posIds = parseList(rows[0].positionIds).map((v) => String(v || "").trim()).filter(Boolean);
+        let idx = outcomes.findIndex((o) => o.toLowerCase() === outcomeHint.toLowerCase());
+        if (idx < 0) idx = 0;
+        const candidates = [clobIds[idx], clobIds[0], posIds[idx], posIds[0]].filter(
+          (id) => id && id !== tokenId && /^\d{1,90}$/.test(id)
+        );
+        for (const altId of new Set(candidates)) {
+          const altUrl = `${POLY_CLOB_URL}/book?token_id=${encodeURIComponent(altId)}`;
+          const altRes = await fetchImpl(altUrl, {
+            headers: { "user-agent": USER_AGENT, accept: "application/json" }
+          });
+          if (altRes.ok) {
+            tokenId = altId;
+            bookUrl = altUrl;
+            bookRes = altRes;
+            break;
+          }
+        }
+      }
+    }
+  }
   if (!bookRes.ok) {
     return errorResponse(502, "clob_book_error", `Polymarket CLOB orderbook returned HTTP ${bookRes.status}.`);
   }

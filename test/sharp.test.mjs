@@ -3533,6 +3533,21 @@ test("programmatic SEO routes: /copy-whales, /uma-disputes, /whale/:addr, invali
   }
 });
 
+test("Wave 37A conversion UX: mobile feed containment, hero Quick Trade CTA, and Polymarket fallback beside wallet connect", async () => {
+  const res = await worker.fetch(new Request("https://sharp.monis.dpdns.org/"), ENV);
+  assert.equal(res.status, 200);
+  assert.ok(res.headers.get("content-security-policy")?.includes("default-src 'self'"));
+  const html = await res.text();
+  assert.match(html, /\.feed\{min-width:0;max-width:100%\}/);
+  assert.match(html, /\.feed-switcher\{[^}]*flex-wrap:wrap[^}]*max-width:100%[^}]*min-width:0/);
+  assert.match(html, /id="hero-qt-btn"[^>]*data-action="hero-quick-trade"/);
+  assert.match(html, /⚡ Quick Trade \(CLOB V2\)/);
+  const connectIdx = html.indexOf('id="qt-connect-btn"');
+  const polyIdx = html.indexOf('id="qt-poly-link"');
+  const submitIdx = html.indexOf('id="qt-submit-btn"');
+  assert.ok(connectIdx > 0 && polyIdx > connectIdx && submitIdx > polyIdx, "qt-poly-link sits right beside qt-connect-btn");
+});
+
 /* ------------------------------------------------------------------ */
 /* Polymarket Perps (89) — API, Fallback, SEO, MCP & Telegram (v2.4.0)*/
 /* ------------------------------------------------------------------ */
