@@ -5881,18 +5881,20 @@ async function mcpHandle(message, request, env) {
       }
       const limit = intParam(args.limit, 15, 1, 25);
       const lb = await loadWhaleLeaderboard(env, { timePeriod, limit, sortBy });
+      const whales = (lb.whales || []).map(enrichSharpMcpItem);
       return mcpOk(
         id,
         mcpToolResult({
           tier: "free",
           timePeriod: lb.timePeriod,
           sortBy: lb.sortBy,
-          count: lb.whales.length,
-          whales: lb.whales,
+          count: whales.length,
+          whales,
           stale: lb.stale,
           degraded: lb.degraded,
           ...(lb.warning ? { warning: lb.warning } : {}),
-          builder: getBuilderConfig(env)
+          builder: getBuilderConfig(env),
+          terminalUrl: SHARP_COPY_WHALES_URL
         })
       );
     }
@@ -5906,11 +5908,18 @@ async function mcpHandle(message, request, env) {
       const sortBy = String(args.sort_by || "CURRENT_VALUE").toUpperCase();
       try {
         const mirror = await loadWalletMirror(address, env, { limit, sortBy });
+        const positions = Array.isArray(mirror.positions)
+          ? mirror.positions.map(enrichSharpMcpItem)
+          : mirror.positions;
+        const copyWhaleUrl = buildSharpCopyWhaleUrl(mirror.address || address);
         return mcpOk(
           id,
           mcpToolResult({
             tier: "free",
             ...mirror,
+            positions,
+            ...(copyWhaleUrl ? { copyWhaleUrl } : {}),
+            terminalUrl: SHARP_COPY_WHALES_URL,
             builder: getBuilderConfig(env)
           })
         );
@@ -5989,11 +5998,15 @@ async function mcpHandle(message, request, env) {
           trueProb,
           builderFeeBps: builder.takerFeeBps
         });
+        const market = resolved.market ? enrichSharpMcpItem(resolved.market) : resolved.market;
+        const quickTradeUrl = buildSharpQuickTradeUrl(resolved.market?.slug || args.slug);
         return mcpOk(
           id,
           mcpToolResult({
             tier: "free",
-            market: resolved.market,
+            market,
+            ...(quickTradeUrl ? { quickTradeUrl } : {}),
+            terminalUrl: SHARP_TERMINAL_URL,
             ...analysis,
             builder
           })
@@ -6047,7 +6060,17 @@ async function mcpHandle(message, request, env) {
           },
           env
         );
-        return mcpOk(id, mcpToolResult(payload));
+        const market = payload.market ? enrichSharpMcpItem(payload.market) : payload.market;
+        const quickTradeUrl = buildSharpQuickTradeUrl(payload.market?.slug || args.slug);
+        return mcpOk(
+          id,
+          mcpToolResult({
+            ...payload,
+            market,
+            ...(quickTradeUrl ? { quickTradeUrl } : {}),
+            terminalUrl: SHARP_TERMINAL_URL
+          })
+        );
       } catch (error) {
         const msg = String(error?.message || error);
         return mcpErr(id, error?.status === 400 ? -32602 : -32603, msg);
@@ -6065,14 +6088,15 @@ async function mcpHandle(message, request, env) {
       const limit = intParam(args.limit, 8, 1, 8);
       const signals = snapshot.signals
         .slice(0, limit)
-        .map((signal) => publicSignal(signal, { pro: false }));
+        .map((signal) => enrichSharpMcpItem(publicSignal(signal, { pro: false })));
       return mcpOk(
         id,
         mcpToolResult({
           tier: "free",
           count: signals.length,
           stats: snapshot.stats,
-          signals
+          signals,
+          terminalUrl: SHARP_TERMINAL_URL
         })
       );
     }
@@ -6091,7 +6115,7 @@ async function mcpHandle(message, request, env) {
             String(s.slug || "").toLowerCase().includes(query)
         )
         .slice(0, limit)
-        .map((s) => publicSignal(s, { pro: false }));
+        .map((s) => enrichSharpMcpItem(publicSignal(s, { pro: false })));
       return mcpOk(
         id,
         mcpToolResult({
@@ -6100,7 +6124,8 @@ async function mcpHandle(message, request, env) {
           filters: { min_usd: minUsd, limit, query: query || null },
           stats: snapshot.stats,
           whales,
-          builder: getBuilderConfig(env)
+          builder: getBuilderConfig(env),
+          terminalUrl: SHARP_COPY_WHALES_URL
         })
       );
     }
@@ -6121,7 +6146,7 @@ async function mcpHandle(message, request, env) {
             String(s.slug || "").toLowerCase().includes(query)
         )
         .slice(0, limit)
-        .map((s) => publicSignal(s, { pro: false }));
+        .map((s) => enrichSharpMcpItem(publicSignal(s, { pro: false })));
       return mcpOk(
         id,
         mcpToolResult({
@@ -6130,7 +6155,8 @@ async function mcpHandle(message, request, env) {
           filters: { min_wallets: minWallets, min_usd: minUsd, limit, query: query || null },
           stats: snapshot.stats,
           clusters,
-          builder: getBuilderConfig(env)
+          builder: getBuilderConfig(env),
+          terminalUrl: SHARP_TERMINAL_URL
         })
       );
     }
@@ -6202,6 +6228,34 @@ async function isRootJsonRpcPost(request) {
   } catch {
     return false;
   }
+}
+
+const SHARP_TERMINAL_URL = "https://sharp.monis.dpdns.org/";
+const SHARP_COPY_WHALES_URL = "https://sharp.monis.dpdns.org/copy-whales";
+
+function buildSharpQuickTradeUrl(slug) {
+  const s = String(slug || "").trim();
+  return s ? `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(s)}` : null;
+}
+
+function buildSharpCopyWhaleUrl(addr) {
+  const a = String(addr || "").trim();
+  if (!a || a.includes("…") || a.includes("...")) return null;
+  return `https://sharp.monis.dpdns.org/?tab=copy&whale=${encodeURIComponent(a)}`;
+}
+
+function enrichSharpMcpItem(item) {
+  if (!item || typeof item !== "object") return item;
+  const slug = item.slug || item.marketSlug || item.eventSlug || item.market?.slug || "";
+  const addr = item.wallet || item.address || item.proxyWallet || "";
+  const quickTradeUrl = buildSharpQuickTradeUrl(slug);
+  const copyWhaleUrl = buildSharpCopyWhaleUrl(addr);
+  if (!quickTradeUrl && !copyWhaleUrl) return item;
+  return {
+    ...item,
+    ...(quickTradeUrl ? { quickTradeUrl } : {}),
+    ...(copyWhaleUrl ? { copyWhaleUrl } : {})
+  };
 }
 
 async function handleMcp(request, env) {

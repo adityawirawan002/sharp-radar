@@ -4870,3 +4870,163 @@ test("Live RSS 2.0 (/feed.xml), JSON Feed 1.1 (/feed.json), XML escaping, fallba
     __resetPerpsCache();
   }
 });
+
+test("Wave 43B MCP actionable deep-links across all 7 Sharp MCP tools", async () => {
+  const origFetch = globalThis.fetch;
+  __resetSnapshotCache();
+  __resetLeaderboardCache();
+  const whaleAddr = "0x111122223333444455556666777788889999aaaa";
+  const marketSlug = "will-btc-hit-150k-2026";
+  const clusterCond = "0x" + "7".repeat(64);
+  const baseFixture = twelveTrades();
+  const trades = [
+    ...baseFixture.trades,
+    ...[1, 2, 3].map((i) =>
+      trade({
+        conditionId: clusterCond,
+        slug: "cluster-eth-etf-flow",
+        wallet: `0x${String(i).repeat(40)}`,
+        size: 12000,
+        price: 0.45,
+        ts: NOW - 15 - i,
+        tx: "0x" + `d${i}`.repeat(32),
+        title: "Cluster ETH ETF Flow"
+      })
+    )
+  ];
+  const markets = [
+    ...baseFixture.markets,
+    market({ conditionId: clusterCond, slug: "cluster-eth-etf-flow", question: "Cluster ETH ETF Flow" })
+  ];
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("v1/leaderboard") || u.includes("v2/leaderboard") || u.includes("leaderboard")) {
+        return responseJson([
+          { rank: 1, user_id: whaleAddr, user_name: "AlphaWhale", pnl: 42000, volume: 180000 }
+        ]);
+      }
+      if (u.includes("positions?user=")) {
+        return responseJson([
+          {
+            token_id: "987654321012345",
+            slug: marketSlug,
+            event_slug: marketSlug,
+            title: "Will BTC hit 150k?",
+            outcome: "Yes",
+            current_size: 250,
+            avg_price: 0.45,
+            current_price: 0.55,
+            current_value: 137.5,
+            redeemable: false
+          }
+        ]);
+      }
+      if (u.includes("data-api.polymarket.com")) {
+        return responseJson({
+          data: trades,
+          pagination: { limit: 1000, offset: 0, has_more: false, next_cursor: null }
+        });
+      }
+      if (u.includes("gamma-api.polymarket.com")) {
+        if (u.includes(`slug=${marketSlug}`)) {
+          return responseJson([
+            {
+              question: "Will BTC hit 150k?",
+              slug: marketSlug,
+              outcomes: JSON.stringify(["Yes", "No"]),
+              clobTokenIds: JSON.stringify(["987654321012345", "987654321012346"]),
+              positionIds: JSON.stringify(["987654321012345", "987654321012346"])
+            }
+          ]);
+        }
+        return responseJson(markets);
+      }
+      if (u.includes("clob.polymarket.com/book")) {
+        return responseJson({
+          asset_id: "987654321012345",
+          version: "v2",
+          neg_risk: false,
+          tick_size: "0.01",
+          min_order_size: "5",
+          bids: [{ price: "0.49", size: "500" }],
+          asks: [{ price: "0.50", size: "500" }]
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const callMcp = async (id, name, args) => {
+      const res = await worker.fetch(
+        jsonRequest("/mcp", { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+        ENV
+      );
+      assert.equal(res.status, 200);
+      return (await res.json()).result.structuredContent;
+    };
+
+    const sigs = await callMcp(431, "get_sharp_signals", { limit: 4 });
+    assert.equal(sigs.terminalUrl, "https://sharp.monis.dpdns.org/");
+    assert.ok(sigs.signals.length > 0);
+    assert.equal(
+      sigs.signals[0].quickTradeUrl,
+      `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(sigs.signals[0].slug)}`
+    );
+    assert.equal(sigs.signals[0].copyWhaleUrl, undefined, "masked free wallet must not emit broken copyWhaleUrl");
+
+    const whales = await callMcp(432, "sharp_scan_whales", { min_usd: 100, limit: 4 });
+    assert.equal(whales.terminalUrl, "https://sharp.monis.dpdns.org/copy-whales");
+    assert.ok(whales.whales.length > 0);
+    assert.equal(
+      whales.whales[0].quickTradeUrl,
+      `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(whales.whales[0].slug)}`
+    );
+
+    const clusters = await callMcp(433, "sharp_scan_clusters", { min_wallets: 2, limit: 4 });
+    assert.equal(clusters.terminalUrl, "https://sharp.monis.dpdns.org/");
+    assert.ok(clusters.clusters.length >= 1);
+    assert.equal(
+      clusters.clusters[0].quickTradeUrl,
+      `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(clusters.clusters[0].slug)}`
+    );
+
+    const top = await callMcp(434, "sharp_top_whales", { time_period: "week", limit: 3 });
+    assert.equal(top.terminalUrl, "https://sharp.monis.dpdns.org/copy-whales");
+    assert.equal(top.whales.length, 1);
+    assert.equal(
+      top.whales[0].copyWhaleUrl,
+      `https://sharp.monis.dpdns.org/?tab=copy&whale=${encodeURIComponent(whaleAddr)}`
+    );
+
+    const mirror = await callMcp(435, "sharp_mirror_wallet", { address: whaleAddr, limit: 5 });
+    assert.equal(mirror.terminalUrl, "https://sharp.monis.dpdns.org/copy-whales");
+    assert.equal(
+      mirror.copyWhaleUrl,
+      `https://sharp.monis.dpdns.org/?tab=copy&whale=${encodeURIComponent(whaleAddr)}`
+    );
+    assert.equal(
+      mirror.positions[0].quickTradeUrl,
+      `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(marketSlug)}`
+    );
+
+    const sizing = await callMcp(436, "sharp_orderbook_sizing", { slug: marketSlug, side: "BUY", usd: 50 });
+    assert.equal(sizing.terminalUrl, "https://sharp.monis.dpdns.org/");
+    assert.equal(sizing.quickTradeUrl, `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(marketSlug)}`);
+    assert.equal(sizing.market.quickTradeUrl, `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(marketSlug)}`);
+
+    const order = await callMcp(437, "sharp_build_clob_v2_order", {
+      slug: marketSlug,
+      side: "BUY",
+      price: 0.5,
+      shares: 20,
+      orderType: "GTC"
+    });
+    assert.equal(order.terminalUrl, "https://sharp.monis.dpdns.org/");
+    assert.equal(order.quickTradeUrl, `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(marketSlug)}`);
+    assert.equal(order.market.quickTradeUrl, `https://sharp.monis.dpdns.org/?slug=${encodeURIComponent(marketSlug)}`);
+  } finally {
+    globalThis.fetch = origFetch;
+    __resetSnapshotCache();
+    __resetLeaderboardCache();
+  }
+});
